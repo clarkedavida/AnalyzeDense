@@ -1,13 +1,13 @@
 #
 # test_jackknife.py
 #
-# Checks for jackknife_functions.py against results known in closed form.
+# Checks for the jackknife in cumulants.py against results known in closed form.
 #
 
 import numpy as np
 import pytest
 
-from jackknife_functions import jackknife_stats, block_jackknife_estimate
+from cumulants import jackknife_stats, block_jackknife_estimate
 
 
 def test_jackknife_stats_hand_computed():

@@ -11,7 +11,7 @@ import itertools
 import numpy as np
 import pytest
 
-import Dobs_compute_jsonl as dc
+import make_table as dc
 
 
 def brute_force_mix(arrs):

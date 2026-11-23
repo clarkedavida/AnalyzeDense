@@ -3,7 +3,7 @@ shared_dobsjson
 __pycache__
 flucdata
 *.pkl
-example_dobsjson
+table_*.txt
 .pytest_cache
 flucdata.40
 freeze_out_obs.nt16

@@ -25,12 +25,14 @@ def dump(obj, path):
 
 
 def main():
-    import Dobs_compute_jsonl as dc
-    dump({"version": dc.VERSION, "values": H.synthetic_composites()}, H.COMPOSITES_REF)
+    import make_table as mt
+    dump({"version": mt.VERSION, "values": H.synthetic_composites()}, H.COMPOSITES_REF)
 
     with tempfile.TemporaryDirectory() as tmp:
         res = H.run_pipeline(tmp)
-    dump({"version": dc.VERSION, "settings": H.PIPE, **res}, H.PIPELINE_REF)
+    # "jsonl" holds the per-config D-composites (the name dates from the old JSONL step).
+    dump({"version": mt.VERSION, "settings": H.PIPE, "jsonl": res["jsonl"], "fluc": res["fluc"]},
+         H.PIPELINE_REF)
 
 
 if __name__ == "__main__":
