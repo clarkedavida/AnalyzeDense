@@ -14,7 +14,16 @@ import latqcdtools.base.logger as logger
 from latqcdtools.interfaces.interfaces import readJSON
 
 temperature_map = {
-    6.26: 136.98,
+    6.260 : 136.98,
+    6.935 : 135.8,
+    6.973 : 140.86,
+    7.010 : 145.95,
+    7.054 : 152.19,
+    7.095 : 158.21,
+    7.130 : 163.5,
+    7.156 : 167.53,
+    7.188 : 172.6,
+    7.220 : 177.8,
 }
 
 # ----------------------------

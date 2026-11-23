@@ -1,17 +1,19 @@
 #!/bin/bash
 
-# This example shows you how to call this code.
-rm -rf flucdata
-python dataanalysis_fast.py --required-lines 26312 --Ns 40 --Nt 8 --workers 4 --outpickle test.pkl --required-lines 26312 --extra-required-lines 8008 --pattern "dens1*.*" --extra-pattern "dens2*.*"  str0 str1
+# This example shows you how to call this code on the example HotQCD
+# configurations in str0 and str1. To check that the code gives the
+# expected results, run the tests instead: python3 -m pytest testing
+
+rm -rf flucdata example_dobsjson
+
+python3 Dobs_compute_jsonl.py str0 str1 \
+  --pattern "dens1*.*" --required-lines 26312 \
+  --extra-pattern "dens2*.*" --extra-required-lines 8008 \
+  --Ns 40 --Nt 8 --NfNc 0.75 \
+  --io-workers 4 --export-jsonl example_dobsjson
+
+python3 dobs_merge_jsonl_to_pickle.py --jsonl-root example_dobsjson --outpickle test.pkl
+
 python3 main_hisq_from_denseobs.py test.pkl \
   --beta 6.26 --Ns 40 --Nt 8 \
   --nblocks 20
-
-echo
-echo "If you find any differences in the following, the test has failed. I"
-echo "found these differences:"
-cd flucdata
-for f in *.txt; do 
-    diff ${f} ../flucdata.control/${f}
-done
-

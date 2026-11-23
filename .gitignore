@@ -1,3 +1,9 @@
+shared_dobsjson
+*.bak
 __pycache__
 flucdata
 *.pkl
+example_dobsjson
+.pytest_cache
+flucdata.40
+freeze_out_obs.nt16

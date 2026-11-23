@@ -8,11 +8,15 @@ import numpy as np
 
 def jackknife_stats(pseudo_values):
     """
-    Calculate Jackknife mean and standard error from pseudo-values.
+    Calculate jackknife mean and standard error from delete-one/delete-block estimates.
     """
+    pseudo_values = np.asarray(pseudo_values, dtype=float)
     N = len(pseudo_values)
+    if N <= 1:
+        raise ValueError("Need at least two jackknife samples.")
     jackknife_mean = np.mean(pseudo_values)
-    jackknife_se = np.sqrt(N - 1) * np.std(pseudo_values, ddof=1)
+    diffs = pseudo_values - jackknife_mean
+    jackknife_se = np.sqrt((N - 1) / N * np.sum(diffs**2))
     return jackknife_mean, jackknife_se
 
 def block_jackknife_estimate(data, formula, num_blocks, **params):
