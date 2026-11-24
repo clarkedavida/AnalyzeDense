@@ -16,6 +16,7 @@ rooting = 1/4
 workers = 8
 
 beta    = 7.054
+nblocks = 20
 """
 
 
@@ -28,7 +29,7 @@ def write(tmp_path, text):
 def test_reads_and_types(tmp_path):
     par = pf.read_params(write(tmp_path, GOOD))
     assert par == {"Ns": 64, "Nt": 16, "Nc": 3, "rooting": 0.25, "workers": 8, "beta": 7.054,
-                   "NfNc": 0.75}
+                   "nblocks": 20, "NfNc": 0.75}
     assert isinstance(par["Ns"], int) and isinstance(par["beta"], float)
 
 

@@ -14,6 +14,7 @@
 #   rooting = 1/4     # staggered rooting factor
 #   workers = 4       # processes make_table.py uses to read DenseCode files
 #   beta    = 6.26    # gauge coupling, mapped to T in cumulants.py
+#   nblocks = 20      # jackknife blocks in cumulants.py; 1 = delete-1
 #
 # Real-valued parameters may be written as fractions, e.g. 1/4. read_params also
 # returns the derived NfNc = rooting * Nc, the normalization the code uses.
@@ -32,7 +33,7 @@ def real(val: str) -> float:
 
 
 # Every key that must appear in a parameter file, and how to read its value.
-PARAM_TYPES = {"Ns": int, "Nt": int, "Nc": int, "rooting": real, "workers": int, "beta": real}
+PARAM_TYPES = {"Ns": int, "Nt": int, "Nc": int, "rooting": real, "workers": int, "beta": real, "nblocks": int}
 
 
 def read_params(path: str = DEFAULT_PARAM) -> dict:
@@ -68,5 +69,5 @@ def read_params(path: str = DEFAULT_PARAM) -> dict:
 
 def add_param_argument(ap) -> None:
     ap.add_argument("--param", default=DEFAULT_PARAM,
-                    help="parameter file with Ns, Nt, Nc, rooting, workers and beta "
+                    help="parameter file with Ns, Nt, Nc, rooting, workers, beta and nblocks "
                          "(default AnalyzeDense.param next to this script)")

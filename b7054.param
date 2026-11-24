@@ -5,3 +5,4 @@ Nc      = 3       # number of colors
 rooting = 1/4     # staggered rooting factor
 workers = 16      # processes make_table.py uses to read DenseCode files
 beta    = 7.054   # gauge coupling, mapped to T in cumulants.py
+nblocks = 20      # jackknife blocks in cumulants.py; 1 = delete-1

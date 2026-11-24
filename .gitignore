@@ -1,23 +1,11 @@
-shared_dobsjson
-*.bak
-__pycache__
-flucdata
-*.pkl
+# Written by run.bash / analyze.bash and by the tests
 table_*.txt
+cumulants_*.txt
+__pycache__
 .pytest_cache
-flucdata.40
-freeze_out_obs.nt16
+*.bak
 
-# Placeholders the Claude Code sandbox mounts over sensitive paths; not project files
-.bash_profile
-.bashrc
-.profile
-.zprofile
-.zshrc
-.gitconfig
-.gitmodules
-.ripgreprc
-.mcp.json
-.claude/
-.idea
-.vscode
+# Local data from the old pipeline / external comparisons; not part of the repo
+*.pkl
+shared_dobsjson
+freeze_out_obs.nt16

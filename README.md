@@ -5,9 +5,9 @@ Python code to take output from C. Schmidt's DenseCode and convert it to Taylor 
 The analysis has two steps:
 
 1. `make_table.py` reads the measurements and writes one table with a row per configuration and a column per A-observable. It reads DenseCode output (`--densecode`), an old GMP binary file such as `dens10.bin` (`--binary`), or both, in which case the rows are combined.
-2. `cumulants.py` reads that table and computes the uds and BQS cumulants and the composite observables with a block jackknife. Each result is appended to a file in `flucdata/`.
+2. `cumulants.py` reads that table and computes the uds and BQS cumulants and the composite observables with a block jackknife, and writes them to one table: a row `name value error` per observable, with Ns, Nt, beta, T and nblocks in the header. The default output file is `cumulants_Ns<Ns>Nt<Nt>b<beta>.txt` (e.g. `cumulants_Ns40Nt8b6260.txt`), or pass `--out FILE`. Each run overwrites its output.
 
-Both scripts read the run parameters `Ns`, `Nt`, `Nc`, `rooting`, `workers` and `beta` from `AnalyzeDense.param` next to the scripts. Pass `--param FILE` to either script to use another file, e.g. `b7054.param`.
+Both scripts read the run parameters `Ns`, `Nt`, `Nc`, `rooting`, `workers`, `beta` and `nblocks` (jackknife blocks; 1 = delete-1) from `AnalyzeDense.param` next to the scripts. Pass `--param FILE` to either script to use another file, e.g. `b7054.param`.
 
 `run.bash` shows how to call both on the example HotQCD configurations in `str0` and `str1`. `analyze.bash` is the b7054 production run. It needs numpy, pandas and the [AnalysisToolbox](https://github.com/LatticeQCD/AnalysisToolbox) (`latqcdtools`).
 

@@ -8,7 +8,6 @@
 
 import os
 import sys
-import glob
 import json
 import subprocess
 
@@ -70,8 +69,6 @@ def synthetic_composites() -> dict:
 # ---------------------------------------------------------------------------
 # End-to-end pipeline on str0/str1
 # ---------------------------------------------------------------------------
-# Run settings stored in the reference "jsonl" records; they are not results.
-META_KEYS = ("Ns", "Nt", "NfNc", "VNfNc")
 
 
 def run_pipeline(workdir: str) -> dict:
@@ -81,13 +78,13 @@ def run_pipeline(workdir: str) -> dict:
     only holds A-observables. Returns
       {"jsonl": {"stream.config": {D: value}},   # per-config D-composites
        "table": {"keys": [...], "A": {A: [...]}},
-       "fluc":  {observable: [T, mean, err, beta]}}
+       "fluc":  {observable: [T, value, err, beta]}}   # from the cumulants table
     """
     import make_table as mt
     import cumulants as cu
     p = PIPE
     table = os.path.join(workdir, "table.txt")
-    flucdir = os.path.join(workdir, "flucdata")
+    cumtable = os.path.join(workdir, "cumulants.txt")
     env = dict(os.environ, OMP_NUM_THREADS="1", MKL_NUM_THREADS="1",
                OPENBLAS_NUM_THREADS="1", NUMEXPR_NUM_THREADS="1")
 
@@ -102,7 +99,7 @@ def run_pipeline(workdir: str) -> dict:
     # Own parameter file, so the test does not depend on edits to AnalyzeDense.param
     param = os.path.join(workdir, "test.param")
     with open(param, "w") as fh:
-        for k in ("Ns", "Nt", "beta"):
+        for k in ("Ns", "Nt", "beta", "nblocks"):
             fh.write(f"{k} = {p[k]}\n")
         fh.write("Nc = 3\nrooting = 1/4\nworkers = 4\n")
 
@@ -113,8 +110,7 @@ def run_pipeline(workdir: str) -> dict:
     if "failed" in r.stdout:
         raise RuntimeError(f"Some configs failed in make_table.py:\n{r.stdout}")
 
-    run(["cumulants.py", table, "--param", param,
-         "--nblocks", str(p["nblocks"]), "--flucdir", flucdir])
+    run(["cumulants.py", table, "--param", param, "--out", cumtable])
 
     rows = mt.read_densecode([os.path.join(CODEDIR, s) for s in p["streams"]],
                              pattern=p["pattern"], extra_pattern=p["extra_pattern"],
@@ -122,13 +118,7 @@ def run_pipeline(workdir: str) -> dict:
     keys, A = cu.read_table(table)
     return {"jsonl": {f"{s}.{c}": D for s, c, D in rows},
             "table": {"keys": keys, "A": {n: v.tolist() for n, v in A.items()}},
-            "fluc": read_flucdir(flucdir)}
-
-
-def reference_D(ref: dict) -> dict:
-    """Per-config D-composites from a reference file, without the run settings."""
-    return {k: {n: v for n, v in rec.items() if n not in META_KEYS}
-            for k, rec in ref["jsonl"].items()}
+            "fluc": read_cumulant_table(cumtable)}
 
 
 def A_from_D(D_by_key: dict) -> tuple[list, dict]:
@@ -139,16 +129,16 @@ def A_from_D(D_by_key: dict) -> tuple[list, dict]:
     return [(s, c) for s, c, _ in rows], mt.densecode_A(rows, mt.read_formula_txt(mt.A_FORMULAS))
 
 
-def read_flucdir(flucdir: str) -> dict:
-    """{observable: [T, mean, err, beta]} from the one-line flucdata files."""
-    out = {}
-    for path in sorted(glob.glob(os.path.join(flucdir, "*.txt"))):
-        name = os.path.basename(path)[:-4]
-        rows = np.atleast_2d(np.loadtxt(path))
-        if rows.shape[0] != 1:
-            raise ValueError(f"{path}: expected exactly one line, got {rows.shape[0]}")
-        out[name] = [float(x) for x in rows[0]]
-    return out
+def read_cumulant_table(path: str) -> dict:
+    """
+    {observable: [T, value, err, beta]} from a cumulants.py output table. The keys get
+    the suffix _Ns<Ns>Nt<Nt>, and T and beta come from the table header, so the result
+    has the same layout as the stored reference (which predates the single table).
+    """
+    import cumulants as cu
+    lab, res = cu.read_cumulants(path)
+    return {f"{name}_Ns{lab['Ns']}Nt{lab['Nt']}": [lab["T"], m, e, lab["beta"]]
+            for name, (m, e) in res.items()}
 
 
 def load_json(path: str) -> dict:

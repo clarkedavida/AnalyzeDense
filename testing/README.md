@@ -22,8 +22,8 @@ example configurations in `str0/` and `str1/`.
 | `test_file_checks.py` | DenseCode completeness checks: damaged copies of one example configuration (truncated last line, missing or duplicated noise vector, missing operator, two main files) must be rejected | no |
 | `test_pipeline_regression.py` | Full pipeline (`make_table.py` → `cumulants.py`) on `str0/` and `str1/`. Compares every per-config D-composite, every A-observable in the table, and every final cumulant and ratio (T, mean, error, beta) | `reference/pipeline_str01.json` |
 
-Tolerances: synthetic composites rtol 1e-12, D and A values rtol 1e-10, flucdata rtol 1e-7.
-The flucdata tolerance is looser because those files are printed with about 9
+Tolerances: synthetic composites rtol 1e-12, D and A values rtol 1e-10, cumulants rtol 1e-7.
+The cumulants tolerance is looser because that table is printed with about 9
 significant digits.
 
 ## Updating the reference values
