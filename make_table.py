@@ -16,9 +16,12 @@
 # using formulas/formula.txt.
 #
 # Usage:
-#   python3 make_table.py --densecode STREAMDIR [STREAMDIR ...] --Ns 64 --Nt 16 --out table.txt
+#   python3 make_table.py --densecode STREAMDIR [STREAMDIR ...] --out table.txt [--param FILE]
 #   python3 make_table.py --binary dens10.bin --out table.txt
 #   python3 make_table.py --binary dens10.bin --densecode _s* ... --out table.txt   (combined)
+#
+# Ns, Nt, Nc, rooting and workers come from AnalyzeDense.param, or from the file given
+# with --param (see paramfile.py). They are only needed with --densecode.
 #
 
 import os
@@ -26,11 +29,13 @@ import re
 import glob
 import fnmatch
 import argparse
-from collections import OrderedDict
+from collections import Counter, OrderedDict
 from concurrent.futures import ProcessPoolExecutor
 
 import numpy as np
 import pandas as pd
+
+from paramfile import read_params, add_param_argument
 
 VERSION = "DOBS_JSONL_v2_unbiased_pools_2026-03-04_softExtra"
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -54,21 +59,55 @@ def stream_sort_key(s: str):
     return (0, s) if not s.isdigit() else (1, int(s))
 
 
-def read_txt_to_df(path: str, required_lines: int | None = None) -> pd.DataFrame:
+def read_txt_to_df(path: str) -> pd.DataFrame:
+    with open(path, "rb") as fh:
+        fh.seek(0, os.SEEK_END)
+        if fh.tell() == 0:
+            raise ValueError("empty file")
+        fh.seek(-1, os.SEEK_END)
+        if fh.read(1) != b"\n":
+            raise ValueError("does not end with a newline (truncated write?)")
     df = pd.read_csv(
         path, header=None, sep=r'\s+', usecols=[0, 1, 2, 3, 4],
         names=['opid', 'randNo', 'quark_mass', 'Re', 'Im'],
         dtype={'opid': 'int16', 'randNo': 'int32', 'quark_mass': 'float64', 'Re': 'float64', 'Im': 'float64'},
         engine='c', memory_map=True, na_filter=False
     )
-    if required_lines is not None and len(df) != required_lines:
-        raise ValueError(f"line-count {len(df)} != {required_lines}")
     for col in ('quark_mass', 'Re', 'Im'):
         if not np.isfinite(df[col].to_numpy()).all():
             raise ValueError(f"NaN/Inf in {col}")
     if (df['opid'] <= 0).any():
         raise ValueError("invalid opid")
     return df
+
+
+def check_complete(df: pd.DataFrame, needed_opids) -> int:
+    """
+    Check that a DenseCode file is a complete (opid x mass x noise vector) grid and
+    return its number of noise vectors N. Every (opid, mass) block must hold the noise
+    vectors 0..N-1 exactly once, with the same N for all blocks, there must be exactly
+    two masses (light and strange), and every opid in needed_opids must be present.
+    """
+    masses = np.round(df['quark_mass'].to_numpy(), 12)
+    if np.unique(masses).size != 2:
+        raise ValueError(f"expected 2 quark masses, found {np.unique(masses).tolist()}")
+    missing = sorted(set(needed_opids) - set(df['opid']))
+    if missing:
+        raise ValueError(f"missing opids {missing}")
+    sizes = {}
+    for (opid, m), r in df.groupby([df['opid'], masses])['randNo']:
+        idx = np.sort(r.to_numpy())
+        if not np.array_equal(idx, np.arange(idx.size)):
+            dup = np.unique(idx[1:][idx[1:] == idx[:-1]])
+            raise ValueError(f"opid {opid} mass {m:g}: noise vectors are not 0..{idx.size - 1} "
+                             f"(range {idx[0]}..{idx[-1]}, duplicates {dup[:5].tolist()})")
+        sizes[(opid, m)] = idx.size
+    if len(set(sizes.values())) != 1:
+        raise ValueError(f"blocks have different numbers of noise vectors: {sorted(set(sizes.values()))}")
+    for opid in set(df['opid']):
+        if sum(1 for o, _ in sizes if o == opid) != 2:
+            raise ValueError(f"opid {opid} is not measured at both masses")
+    return next(iter(sizes.values()))
 
 
 # DenseCode operator IDs and which part (Re/Im) of each trace we use
@@ -97,35 +136,30 @@ def select_series(conf_df: pd.DataFrame, opid: int, mass_tag: str, col: str, mas
     return sub.sort_values('randNo')[col].to_numpy()
 
 
-def _dedup_nonr1(df: pd.DataFrame) -> pd.DataFrame:
-    """Keep every D1 (opid 2) row; drop exact duplicates of all other rows."""
-    r1mask = (df['opid'] == 2)
-    cols = ["opid", "quark_mass", "randNo", "Re", "Im"]
-    others = df.loc[~r1mask].sort_values(cols).drop_duplicates(subset=cols, keep="first")
-    return pd.concat([df.loc[r1mask], others], ignore_index=True)
+# opids needed from the main files (D1..D4 pool) and from the D1-only extra files
+MAIN_OPIDS = sorted(set(BASE_TO_OPID.values()))
+EXTRA_OPIDS = [BASE_TO_OPID['r1']]
 
 
-def read_config(paths: list[str], extra_pattern: str, required_lines: int | None,
-                extra_required_lines: int | None) -> dict[str, np.ndarray]:
+def read_config(paths: list[str], extra_pattern: str) -> dict[str, np.ndarray]:
     """
     Read all files of one configuration and return the per-noise-vector arrays R.
-    Files matching extra_pattern are D1-only files (independent noise pool); only
-    their opid 2 rows are used. All other files form the DN pool.
+    Files matching extra_pattern are D1-only files (independent noise vectors); only
+    their opid 2 rows are used. Exactly one other file (the main file) must be present;
+    it gives all operators on a shared set of noise vectors.
     """
-    dn_dfs, extra_dfs = [], []
+    main, extras = [], []
     for pth in paths:
-        df = read_txt_to_df(pth)
         is_extra = fnmatch.fnmatch(os.path.basename(pth), extra_pattern)
-        if not is_extra and required_lines is not None and len(df) != required_lines:
-            raise ValueError(f"{os.path.basename(pth)}: line-count {len(df)} != required_lines {required_lines}")
-        if is_extra and extra_required_lines is not None and len(df) != extra_required_lines:
-            print(f"[WARN] {os.path.basename(pth)}: line-count {len(df)} != extra_required_lines "
-                  f"{extra_required_lines} (continuing; using only opid==2 from extra file)")
-        (extra_dfs if is_extra else dn_dfs).append(_dedup_nonr1(df))
-
-    if not dn_dfs:
-        raise ValueError("no DN-pool file found")
-    df_dn = pd.concat(dn_dfs, ignore_index=True)
+        try:
+            df = read_txt_to_df(pth)
+            check_complete(df, EXTRA_OPIDS if is_extra else MAIN_OPIDS)
+        except ValueError as e:
+            raise ValueError(f"{os.path.basename(pth)}: {e}") from None
+        (extras if is_extra else main).append(df)
+    if len(main) != 1:
+        raise ValueError(f"expected exactly one main file, found {len(main)}")
+    df_dn = main[0]
 
     R = {}
     for term, col in OPS:
@@ -133,20 +167,14 @@ def read_config(paths: list[str], extra_pattern: str, required_lines: int | None
     for old_term, new_term in TERMS_TO_COPY.items():
         R[new_term] = R[old_term]
 
-    # D1 pools: shared (same noise vectors as D2/D3/D4), independent (extra files), all
+    # D1 pools: shared (same noise vectors as D2/D3/D4), independent (extra files), all.
+    # Each extra file is selected separately so light and strange stay paired per vector.
     R['r1_ll_sh'] = select_series(df_dn, BASE_TO_OPID['r1'], 'ml', 'Im')
     R['r1_ss_sh'] = select_series(df_dn, BASE_TO_OPID['r1'], 'ms', 'Im')
-    df_x = pd.concat(extra_dfs, ignore_index=True) if extra_dfs else None
-    if df_x is not None:
-        df_x = df_x[df_x['opid'] == 2]
-    if df_x is not None and len(df_x):
-        R['r1_ll_ind'] = select_series(df_x, BASE_TO_OPID['r1'], 'ml', 'Im')
-        R['r1_ss_ind'] = select_series(df_x, BASE_TO_OPID['r1'], 'ms', 'Im')
-    else:
-        R['r1_ll_ind'] = np.array([], dtype=np.float64)
-        R['r1_ss_ind'] = np.array([], dtype=np.float64)
-    R['r1_ll'] = np.concatenate([R['r1_ll_sh'], R['r1_ll_ind']])
-    R['r1_ss'] = np.concatenate([R['r1_ss_sh'], R['r1_ss_ind']])
+    for tag, mass in (('ll', 'ml'), ('ss', 'ms')):
+        R[f'r1_{tag}_ind'] = np.concatenate(
+            [select_series(df_x, BASE_TO_OPID['r1'], mass, 'Im') for df_x in extras] or [np.array([])])
+        R[f'r1_{tag}'] = np.concatenate([R[f'r1_{tag}_sh'], R[f'r1_{tag}_ind']])
     return R
 
 
@@ -367,22 +395,21 @@ def compute_composites(base: dict, Ns: float, Nt: float, NfNc: float) -> dict[st
 def _config_task(task):
     stream, cfg, paths, s = task
     try:
-        R = read_config(paths, s['extra_pattern'], s['required_lines'], s['extra_required_lines'])
+        R = read_config(paths, s['extra_pattern'])
         comps = compute_composites({(stream, cfg): R}, s['Ns'], s['Nt'], s['NfNc'])
-        return stream, cfg, {name: float(m[(stream, cfg)]) for name, m in comps.items()}, None
+        nvec = (len(R['r1_ll_sh']), len(R['r1_ll_ind']))
+        return stream, cfg, {name: float(m[(stream, cfg)]) for name, m in comps.items()}, nvec, None
     except Exception as e:
-        return stream, cfg, None, f"{type(e).__name__}: {e}"
+        return stream, cfg, None, None, f"{type(e).__name__}: {e}"
 
 
 def read_densecode(stream_dirs: list[str], *, pattern: str, extra_pattern: str,
-                   required_lines: int | None, extra_required_lines: int | None,
                    Ns: float, Nt: float, NfNc: float, workers: int = 1):
     """
     D-composites of every configuration in stream_dirs → list of (stream, config, {D: value}),
     sorted by stream and config. Configs that fail to read are skipped with a warning.
     """
-    settings = dict(extra_pattern=extra_pattern, required_lines=required_lines,
-                    extra_required_lines=extra_required_lines, Ns=Ns, Nt=Nt, NfNc=NfNc)
+    settings = dict(extra_pattern=extra_pattern, Ns=Ns, Nt=Nt, NfNc=NfNc)
     tasks = []
     for d in sorted(set(stream_dirs)):
         by_cfg = {}
@@ -407,17 +434,20 @@ def read_densecode(stream_dirs: list[str], *, pattern: str, extra_pattern: str,
     else:
         results = [_config_task(t) for t in tasks]
 
-    rows, seen = [], set()
-    for stream, cfg, D, err in results:
+    rows, seen, nvecs = [], set(), Counter()
+    for stream, cfg, D, nvec, err in results:
         if err is not None:
             print(f"[WARN] stream {stream} cfg {cfg} failed: {err}")
             continue
         if (stream, cfg) in seen:
             raise ValueError(f"stream {stream} cfg {cfg} found in more than one directory")
         seen.add((stream, cfg))
+        nvecs[nvec] += 1
         rows.append((stream, cfg, D))
     rows.sort(key=lambda r: (stream_sort_key(r[0]), r[1]))
     print(f"[INFO] DenseCode: {len(rows)} configs from {len(set(stream_dirs))} stream directories")
+    for (n_main, n_extra), count in sorted(nvecs.items(), key=lambda kv: -kv[1]):
+        print(f"[INFO]   {count} configs with {n_main} main + {n_extra} extra D1 noise vectors")
     return rows
 
 
@@ -533,14 +563,8 @@ def main(argv=None):
     ap.add_argument("--out", required=True, help="output table")
     ap.add_argument("--densecode", nargs="+", metavar="STREAMDIR", help="DenseCode stream directories")
     ap.add_argument("--pattern", default="densl*.*", help="DenseCode files with D1..D4 (default densl*.*)")
-    ap.add_argument("--required-lines", type=int, default=12000)
     ap.add_argument("--extra-pattern", default="d1_densl*.*", help="DenseCode D1-only files (default d1_densl*.*)")
-    ap.add_argument("--extra-required-lines", type=int, default=6000,
-                    help="expected lines in D1-only files; a mismatch only warns")
-    ap.add_argument("--Ns", type=float, help="spatial extent (needed with --densecode)")
-    ap.add_argument("--Nt", type=float, help="temporal extent (needed with --densecode)")
-    ap.add_argument("--NfNc", type=float, default=0.75)
-    ap.add_argument("--workers", type=int, default=1, help="processes for reading DenseCode files")
+    add_param_argument(ap)
     ap.add_argument("--binary", help="old GMP binary file, e.g. dens10.bin")
     ap.add_argument("--binary-factor", type=float, default=4/3,
                     help="factor applied to binary A values (default 4/3 undoes the Nc*Nf=3/4 "
@@ -555,12 +579,11 @@ def main(argv=None):
         A = read_binary(args.binary, args.binary_factor)
         tables.append(([("oldbin", i) for i in range(len(A["A002"]))], A))
     if args.densecode:
-        if args.Ns is None or args.Nt is None:
-            ap.error("--densecode needs --Ns and --Nt")
+        par = read_params(args.param)
+        print(f"[INFO] parameters from {args.param}: Ns={par['Ns']} Nt={par['Nt']} "
+              f"Nc={par['Nc']} rooting={par['rooting']} workers={par['workers']}")
         rows = read_densecode(args.densecode, pattern=args.pattern, extra_pattern=args.extra_pattern,
-                              required_lines=args.required_lines,
-                              extra_required_lines=args.extra_required_lines,
-                              Ns=args.Ns, Nt=args.Nt, NfNc=args.NfNc, workers=args.workers)
+                              Ns=par['Ns'], Nt=par['Nt'], NfNc=par['NfNc'], workers=par['workers'])
         if not rows:
             raise SystemExit("No DenseCode configurations could be read.")
         tables.append(([(s, c) for s, c, _ in rows], densecode_A(rows, read_formula_txt(A_FORMULAS))))

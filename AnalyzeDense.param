@@ -1,0 +1,8 @@
+# Parameters read by make_table.py and cumulants.py (pass --param to use another file).
+# These values are for the example configurations in str0/ and str1/.
+Ns      = 40      # spatial extent
+Nt      = 8       # temporal extent
+Nc      = 3       # number of colors
+rooting = 1/4     # staggered rooting factor
+workers = 4       # processes make_table.py uses to read DenseCode files
+beta    = 6.26    # gauge coupling, mapped to T in cumulants.py

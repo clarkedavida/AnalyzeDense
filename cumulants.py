@@ -13,7 +13,10 @@
 # <flucdir>/<name>_Ns<Ns>Nt<Nt>.txt.
 #
 # Usage:
-#   python3 cumulants.py table.txt --beta 7.054 --Ns 64 --Nt 16 --nblocks 20
+#   python3 cumulants.py table.txt --nblocks 20 [--param FILE]
+#
+# beta, Ns, Nt, Nc and rooting come from AnalyzeDense.param, or from the file given
+# with --param (see paramfile.py).
 #
 
 import os
@@ -22,11 +25,10 @@ import argparse
 
 import numpy as np
 
+from paramfile import read_params, add_param_argument
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 FORMULADIR = os.path.join(HERE, "formulas")
-
-Nc = 3
-Nf = 1/4
 
 temperature_map = {
     6.260 : 136.98,
@@ -137,9 +139,9 @@ def output_results(name: str, mean: float, err: float, beta: float, *, flucdir: 
         fh.write("{:0.3f} {:0.8e} {:0.8e} {:0.6f}\n".format(temperature_map[beta], mean, err, beta))
 
 
-def compute_cumulants(A: dict[str, np.ndarray], *, beta: float, Ns: int, Nt: int, nblocks: int,
-                      flucdir: str, uds_formulas: dict, bqs_formulas: dict, composite_formulas: dict) -> None:
-    NcNf = Nc*Nf
+def compute_cumulants(A: dict[str, np.ndarray], *, beta: float, Ns: int, Nt: int, NfNc: float,
+                      nblocks: int, flucdir: str, uds_formulas: dict, bqs_formulas: dict, composite_formulas: dict) -> None:
+    NcNf = NfNc
     params = {"NcNf": float(NcNf), "V4": float(Ns**3 * Nt)}
 
     # uds cumulants: jackknife of formulas in the A means
@@ -166,9 +168,7 @@ def compute_cumulants(A: dict[str, np.ndarray], *, beta: float, Ns: int, Nt: int
 def main(argv=None):
     ap = argparse.ArgumentParser(description="Compute cumulants from a make_table.py A-observable table.")
     ap.add_argument("table", help="table written by make_table.py")
-    ap.add_argument("--beta", type=float, required=True, help="gauge coupling (mapped to T)")
-    ap.add_argument("--Ns", type=int, required=True)
-    ap.add_argument("--Nt", type=int, required=True)
+    add_param_argument(ap)
     ap.add_argument("--nblocks", type=int, default=1,
                     help="jackknife blocks; 1 = delete-1. N is trimmed to a multiple of nblocks.")
     ap.add_argument("--uds-formulas", default=os.path.join(FORMULADIR, "formulasXuds.json"))
@@ -177,14 +177,17 @@ def main(argv=None):
                     help="composite observables in terms of X_BQS_*")
     ap.add_argument("--flucdir", default="flucdata", help="output directory (files are appended to)")
     args = ap.parse_args(argv)
+    par = read_params(args.param)
+    beta, Ns, Nt = par["beta"], par["Ns"], par["Nt"]
+    print(f"[INFO] parameters from {args.param}: beta={beta} Ns={Ns} Nt={Nt} Nc={par['Nc']} rooting={par['rooting']}")
 
-    if args.beta not in temperature_map:
-        raise ValueError(f"No temperature mapping for beta={args.beta}. Extend temperature_map.")
+    if beta not in temperature_map:
+        raise ValueError(f"No temperature mapping for beta={beta}. Extend temperature_map.")
     if args.nblocks < 1:
         raise ValueError("--nblocks must be >= 1")
 
     keys, A = read_table(args.table)
-    print(f"[INFO] beta={args.beta} -> T={temperature_map[args.beta]:.3f}; {len(keys)} configs from {args.table}")
+    print(f"[INFO] beta={beta} -> T={temperature_map[beta]:.3f}; {len(keys)} configs from {args.table}")
 
     if args.nblocks > 1:
         N_adj = (len(keys) // args.nblocks) * args.nblocks
@@ -199,7 +202,7 @@ def main(argv=None):
         with open(getattr(args, name)) as fh:
             formulas[name] = json.load(fh)
 
-    compute_cumulants(A, beta=args.beta, Ns=args.Ns, Nt=args.Nt, nblocks=args.nblocks, flucdir=args.flucdir,
+    compute_cumulants(A, beta=beta, Ns=Ns, Nt=Nt, NfNc=par["NfNc"], nblocks=args.nblocks, flucdir=args.flucdir,
                       uds_formulas=formulas["uds_formulas"], bqs_formulas=formulas["bqs_formulas"],
                       composite_formulas=formulas["formulas"])
     print("[INFO] Done.")

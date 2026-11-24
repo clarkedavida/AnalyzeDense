@@ -28,8 +28,7 @@ PIPELINE_REF = os.path.join(REFDIR, "pipeline_str01.json")
 # They match run.bash.
 PIPE = dict(
     streams=["str0", "str1"],
-    pattern="dens1*.*", required_lines=26312,
-    extra_pattern="dens2*.*", extra_required_lines=8008,
+    pattern="dens1*.*", extra_pattern="dens2*.*",
     Ns=40, Nt=8, NfNc=0.75, beta=6.26, nblocks=20,
 )
 
@@ -100,24 +99,25 @@ def run_pipeline(workdir: str) -> dict:
                                f"stdout:\n{r.stdout}\nstderr:\n{r.stderr}")
         return r
 
+    # Own parameter file, so the test does not depend on edits to AnalyzeDense.param
+    param = os.path.join(workdir, "test.param")
+    with open(param, "w") as fh:
+        for k in ("Ns", "Nt", "beta"):
+            fh.write(f"{k} = {p[k]}\n")
+        fh.write("Nc = 3\nrooting = 1/4\nworkers = 4\n")
+
     r = run(["make_table.py", "--densecode", *p["streams"],
-             "--pattern", p["pattern"], "--required-lines", str(p["required_lines"]),
-             "--extra-pattern", p["extra_pattern"],
-             "--extra-required-lines", str(p["extra_required_lines"]),
-             "--Ns", str(p["Ns"]), "--Nt", str(p["Nt"]), "--NfNc", str(p["NfNc"]),
-             "--workers", "4", "--out", table])
+             "--pattern", p["pattern"], "--extra-pattern", p["extra_pattern"],
+             "--param", param, "--out", table])
     # make_table.py only warns when a config fails; a test should fail instead.
     if "failed" in r.stdout:
         raise RuntimeError(f"Some configs failed in make_table.py:\n{r.stdout}")
 
-    run(["cumulants.py", table, "--beta", str(p["beta"]),
-         "--Ns", str(p["Ns"]), "--Nt", str(p["Nt"]),
+    run(["cumulants.py", table, "--param", param,
          "--nblocks", str(p["nblocks"]), "--flucdir", flucdir])
 
     rows = mt.read_densecode([os.path.join(CODEDIR, s) for s in p["streams"]],
                              pattern=p["pattern"], extra_pattern=p["extra_pattern"],
-                             required_lines=p["required_lines"],
-                             extra_required_lines=p["extra_required_lines"],
                              Ns=p["Ns"], Nt=p["Nt"], NfNc=p["NfNc"], workers=4)
     keys, A = cu.read_table(table)
     return {"jsonl": {f"{s}.{c}": D for s, c, D in rows},
