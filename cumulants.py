@@ -22,69 +22,18 @@
 import os
 import json
 import argparse
+from functools import lru_cache
 
 import numpy as np
+
+import latqcdtools.base.logger as logger
+from latqcdtools.statistics.jackknife import jackknife
+from latqcdtools.physics.lattice_params import latticeParams
 
 from paramfile import read_params, add_param_argument
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 FORMULADIR = os.path.join(HERE, "formulas")
-
-temperature_map = {
-    6.260 : 136.98,
-    6.935 : 135.8,
-    6.973 : 140.86,
-    7.010 : 145.95,
-    7.054 : 152.19,
-    7.095 : 158.21,
-    7.130 : 163.5,
-    7.156 : 167.53,
-    7.188 : 172.6,
-    7.220 : 177.8,
-}
-
-
-# =============================================================================
-# Jackknife
-# =============================================================================
-def jackknife_stats(pseudo_values):
-    """Jackknife mean and standard error from delete-one/delete-block estimates."""
-    pseudo_values = np.asarray(pseudo_values, dtype=float)
-    N = len(pseudo_values)
-    if N <= 1:
-        raise ValueError("Need at least two jackknife samples.")
-    jackknife_mean = np.mean(pseudo_values)
-    diffs = pseudo_values - jackknife_mean
-    jackknife_se = np.sqrt((N - 1) / N * np.sum(diffs**2))
-    return jackknife_mean, jackknife_se
-
-
-def block_jackknife_estimate(data, formula, num_blocks, **params):
-    """
-    Evaluate formula (a string in the names of data and params) on the means of
-    data with one block left out at a time. num_blocks == 1 means delete-1.
-    Returns (estimates, original estimate, jackknife mean, jackknife variance).
-    """
-    N = len(next(iter(data.values())))
-    original_context = {name: np.mean(values) for name, values in data.items()}
-    original_context.update(params)
-    original_estimate = eval(formula, {}, original_context)
-
-    if num_blocks == 1:
-        slices = [i for i in range(N)]
-    else:
-        block_size = int(np.ceil(N / num_blocks))
-        slices = [np.s_[b*block_size:min(b*block_size + block_size, N)] for b in range(num_blocks)]
-
-    estimates = []
-    for sl in slices:
-        context = {name: np.mean(np.delete(values, sl)) for name, values in data.items()}
-        context.update(params)
-        estimates.append(eval(formula, {}, context))
-
-    jackknife_mean = np.mean(estimates)
-    jackknife_variance = (len(estimates) - 1) * np.sum((np.array(estimates) - jackknife_mean) ** 2) / len(estimates)
-    return np.array(estimates), original_estimate, jackknife_mean, jackknife_variance
 
 
 # =============================================================================
@@ -128,41 +77,60 @@ def read_table(path: str) -> tuple[list[tuple[str, int]], dict[str, np.ndarray]]
     return keys, {n: arr[:, j] for j, n in enumerate(names[2:])}
 
 
-def eval_with(formula: str, values: dict[str, np.ndarray]) -> np.ndarray:
-    """Evaluate a formula string on jackknife arrays."""
+def eval_with(formula: str, values: dict) -> np.ndarray:
+    """Evaluate a formula string in the names of values."""
     return np.asarray(eval(formula, {"__builtins__": {}}, dict(values, np=np)), dtype=np.float64)
+
+
+@lru_cache
+def temperature(beta: float, Ns: int, Nt: int) -> float:
+    """Temperature in MeV, using the HotQCD f_K scale."""
+    return latticeParams(Ns, Nt, beta, scaleType='fk').getT()
 
 
 def output_results(name: str, mean: float, err: float, beta: float, *, flucdir: str, Ns: int, Nt: int) -> None:
     os.makedirs(flucdir, exist_ok=True)
     with open(os.path.join(flucdir, f"{name}_Ns{Ns}Nt{Nt}.txt"), "a") as fh:
-        fh.write("{:0.3f} {:0.8e} {:0.8e} {:0.6f}\n".format(temperature_map[beta], mean, err, beta))
+        fh.write("{:0.3f} {:0.8e} {:0.8e} {:0.6f}\n".format(temperature(beta, Ns, Nt), mean, err, beta))
+
+
+def all_observables(means: dict[str, float], *, NcNf: float, Nt: int, params: dict,
+                    uds_formulas: dict, bqs_formulas: dict, composite_formulas: dict) -> dict[str, float]:
+    """
+    Every output observable from one set of A-means:
+      uds cumulants (formulas in the A means), scaled to physical units;
+      BQS cumulants (linear combinations of the unscaled uds cumulants), scaled;
+      composites (ratios etc.) of the BQS cumulants.
+    """
+    Z = {k: eval_with(f, dict(means, **params)) for k, f in uds_formulas.items()}
+    X = {k: determine_scaling_factor(k, NcNf, Nt) * eval_with(f, Z) for k, f in bqs_formulas.items()}
+    C = {k: eval_with(f, X) for k, f in composite_formulas.items()}
+    return {**{k: determine_scaling_factor(k, NcNf, Nt) * v for k, v in Z.items()}, **X, **C}
 
 
 def compute_cumulants(A: dict[str, np.ndarray], *, beta: float, Ns: int, Nt: int, NfNc: float,
                       nblocks: int, flucdir: str, uds_formulas: dict, bqs_formulas: dict, composite_formulas: dict) -> None:
+    """
+    Jackknife every observable of all_observables. Each jackknife sample evaluates the whole chain
+    (uds -> BQS -> composites) on the A-means with one block left out. nblocks == 1 means delete-1.
+    The central value is the mean of the jackknife samples (no bias correction).
+    """
     NcNf = NfNc
     params = {"NcNf": float(NcNf), "V4": float(Ns**3 * Nt)}
+    names = list(A)
+    data = np.array([A[n] for n in names])          # (observable, config)
+    kw = dict(NcNf=NcNf, Nt=Nt, params=params, uds_formulas=uds_formulas,
+              bqs_formulas=bqs_formulas, composite_formulas=composite_formulas)
+    keys = list(uds_formulas) + list(bqs_formulas) + list(composite_formulas)
 
-    # uds cumulants: jackknife of formulas in the A means
-    Z = {}
-    for key, formula in uds_formulas.items():
-        Z[key], _, _, _ = block_jackknife_estimate(A, formula, nblocks, **params)
-        m, e = jackknife_stats(Z[key])
-        s = determine_scaling_factor(key, NcNf, Nt)
-        output_results(key, float(s*m), float(s*e), beta, flucdir=flucdir, Ns=Ns, Nt=Nt)
+    def f(d):
+        obs = all_observables(dict(zip(names, d.mean(axis=1))), **kw)
+        return np.array([float(obs[k]) for k in keys])
 
-    # BQS cumulants: linear combinations of the uds jackknife samples
-    X = {}
-    for key, formula in bqs_formulas.items():
-        X[key] = determine_scaling_factor(key, NcNf, Nt) * eval_with(formula, Z)
-        m, e = jackknife_stats(X[key])
-        output_results(key, float(m), float(e), beta, flucdir=flucdir, Ns=Ns, Nt=Nt)
-
-    # composites (ratios etc.) of the BQS jackknife samples
-    for key, formula in composite_formulas.items():
-        m, e = jackknife_stats(eval_with(formula, X))
-        output_results(key, float(m), float(e), beta, flucdir=flucdir, Ns=Ns, Nt=Nt)
+    numb_blocks = data.shape[1] if nblocks == 1 else nblocks
+    mean, err = jackknife(f, data, numb_blocks=numb_blocks, conf_axis=1, biasCorrect=False)
+    for k, m, e in zip(keys, mean, err):
+        output_results(k, float(m), float(e), beta, flucdir=flucdir, Ns=Ns, Nt=Nt)
 
 
 def main(argv=None):
@@ -179,22 +147,20 @@ def main(argv=None):
     args = ap.parse_args(argv)
     par = read_params(args.param)
     beta, Ns, Nt = par["beta"], par["Ns"], par["Nt"]
-    print(f"[INFO] parameters from {args.param}: beta={beta} Ns={Ns} Nt={Nt} Nc={par['Nc']} rooting={par['rooting']}")
+    logger.info(f"parameters from {args.param}: beta={beta} Ns={Ns} Nt={Nt} Nc={par['Nc']} rooting={par['rooting']}")
 
-    if beta not in temperature_map:
-        raise ValueError(f"No temperature mapping for beta={beta}. Extend temperature_map.")
     if args.nblocks < 1:
         raise ValueError("--nblocks must be >= 1")
 
     keys, A = read_table(args.table)
-    print(f"[INFO] beta={beta} -> T={temperature_map[beta]:.3f}; {len(keys)} configs from {args.table}")
+    logger.info(f"beta={beta} -> T={temperature(beta, Ns, Nt):.3f} MeV; {len(keys)} configs from {args.table}")
 
     if args.nblocks > 1:
         N_adj = (len(keys) // args.nblocks) * args.nblocks
         if N_adj <= 0:
             raise ValueError(f"nblocks={args.nblocks} too large for N={len(keys)}")
         if N_adj != len(keys):
-            print(f"[INFO] Trimming samples for equal blocks: {len(keys)} -> {N_adj} (nblocks={args.nblocks})")
+            logger.info(f"Trimming samples for equal blocks: {len(keys)} -> {N_adj} (nblocks={args.nblocks})")
             A = {k: v[:N_adj] for k, v in A.items()}
 
     formulas = {}
@@ -205,7 +171,7 @@ def main(argv=None):
     compute_cumulants(A, beta=beta, Ns=Ns, Nt=Nt, NfNc=par["NfNc"], nblocks=args.nblocks, flucdir=args.flucdir,
                       uds_formulas=formulas["uds_formulas"], bqs_formulas=formulas["bqs_formulas"],
                       composite_formulas=formulas["formulas"])
-    print("[INFO] Done.")
+    logger.info("Done.")
 
 
 if __name__ == "__main__":

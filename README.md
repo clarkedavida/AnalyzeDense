@@ -9,7 +9,7 @@ The analysis has two steps:
 
 Both scripts read the run parameters `Ns`, `Nt`, `Nc`, `rooting`, `workers` and `beta` from `AnalyzeDense.param` next to the scripts. Pass `--param FILE` to either script to use another file, e.g. `b7054.param`.
 
-`run.bash` shows how to call both on the example HotQCD configurations in `str0` and `str1`. `analyze.bash` is the b7054 production run. The only requirements are numpy and pandas.
+`run.bash` shows how to call both on the example HotQCD configurations in `str0` and `str1`. `analyze.bash` is the b7054 production run. It needs numpy, pandas and the [AnalysisToolbox](https://github.com/LatticeQCD/AnalysisToolbox) (`latqcdtools`).
 
 ## Testing
 To check that the code still gives the expected results (e.g. after refactoring), run `python3 -m pytest testing` from this directory. See `testing/README.md` for details.

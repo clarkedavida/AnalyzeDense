@@ -8,7 +8,7 @@ From `AnalyzeDense/`:
 
     python3 -m pytest testing
 
-The run takes about 10 seconds. It needs `numpy`, `pandas` and `pytest`, plus the
+The run takes about 10 seconds. It needs `numpy`, `pandas`, `pytest` and `latqcdtools` (AnalysisToolbox), plus the
 example configurations in `str0/` and `str1/`.
 
 ## What is tested
@@ -16,7 +16,6 @@ example configurations in `str0/` and `str1/`.
 | File | What it checks | Uses stored values? |
 |---|---|---|
 | `test_ustats.py` | Unbiased U-statistics (`_u_stat_single_power`, `_u_stat_mix`, `ObsunbProduct`), checked against a brute-force average over distinct noise vectors | no |
-| `test_jackknife.py` | `jackknife_stats` and `block_jackknife_estimate`, checked against closed-form results | no |
 | `test_composites.py` | `build_Dops` definitions, the cross-mass D1 joint U-statistics, and every output of `compute_composites` on fixed synthetic input | `reference/composites_synthetic.json` |
 | `test_binary.py` | GMP binary reader in `make_table.py`, using a synthetic binary file. A comparison with the real b7054 `dens10.bin` and its C++-extracted table runs only where those files exist | no |
 | `test_paramfile.py` | Reader for the shared parameter file: types, fractions such as `1/4`, comments, and errors for missing, repeated, unknown or malformed entries; also that `AnalyzeDense.param` itself is valid | no |

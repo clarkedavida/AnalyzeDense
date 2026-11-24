@@ -30,10 +30,13 @@ import glob
 import fnmatch
 import argparse
 from collections import Counter, OrderedDict
-from concurrent.futures import ProcessPoolExecutor
 
 import numpy as np
 import pandas as pd
+
+import latqcdtools.base.logger as logger
+from latqcdtools.base.check import checkEqualLengths
+from latqcdtools.base.speedify import parallel_function_eval
 
 from paramfile import read_params, add_param_argument
 
@@ -222,10 +225,8 @@ def _u_stat_mix(arrs: list[np.ndarray]) -> float:
     if k == 1:
         return _u_stat_single_power(np.asarray(arrs[0]), 1)
     A = [np.asarray(a) for a in arrs]
-    sizes = [a.size for a in A]
-    if len(set(sizes)) != 1:
-        raise ValueError(f"_u_stat_mix requires equal-length aligned arrays, got sizes={sizes}")
-    n = sizes[0]
+    checkEqualLengths(*A)
+    n = A[0].size
     if n < k:
         return np.nan
     s = [float(np.sum(x)) for x in A]
@@ -421,23 +422,19 @@ def read_densecode(stream_dirs: list[str], *, pattern: str, extra_pattern: str,
                     continue
                 by_cfg.setdefault(c, set()).add(p)
         if not by_cfg:
-            print(f"[WARN] no files in {d}")
+            logger.warn(f"no files in {d}")
             continue
         first = sorted(by_cfg[min(by_cfg)])[0]
         stream, _ = parse_stream_config(first)
         for c in sorted(by_cfg):
             tasks.append((stream, c, sorted(by_cfg[c]), settings))
 
-    if workers > 1:
-        with ProcessPoolExecutor(max_workers=workers) as ex:
-            results = list(ex.map(_config_task, tasks, chunksize=4))
-    else:
-        results = [_config_task(t) for t in tasks]
+    results = parallel_function_eval(_config_task, tasks, nproc=workers)
 
     rows, seen, nvecs = [], set(), Counter()
     for stream, cfg, D, nvec, err in results:
         if err is not None:
-            print(f"[WARN] stream {stream} cfg {cfg} failed: {err}")
+            logger.warn(f"stream {stream} cfg {cfg} failed: {err}")
             continue
         if (stream, cfg) in seen:
             raise ValueError(f"stream {stream} cfg {cfg} found in more than one directory")
@@ -445,9 +442,9 @@ def read_densecode(stream_dirs: list[str], *, pattern: str, extra_pattern: str,
         nvecs[nvec] += 1
         rows.append((stream, cfg, D))
     rows.sort(key=lambda r: (stream_sort_key(r[0]), r[1]))
-    print(f"[INFO] DenseCode: {len(rows)} configs from {len(set(stream_dirs))} stream directories")
+    logger.info(f"DenseCode: {len(rows)} configs from {len(set(stream_dirs))} stream directories")
     for (n_main, n_extra), count in sorted(nvecs.items(), key=lambda kv: -kv[1]):
-        print(f"[INFO]   {count} configs with {n_main} main + {n_extra} extra D1 noise vectors")
+        logger.info(f"{count} configs with {n_main} main + {n_extra} extra D1 noise vectors")
     return rows
 
 
@@ -533,7 +530,7 @@ def read_binary(path: str, factor: float) -> dict[str, np.ndarray]:
             j = BINARY_NCOLS
         if j < BINARY_NCOLS:
             # The old C++ reader also stopped here and kept only the complete rows.
-            print(f"[WARN] {path}: dropping incomplete last row ({j} of {BINARY_NCOLS} entries)")
+            logger.warn(f"{path}: dropping incomplete last row ({j} of {BINARY_NCOLS} entries)")
             break
         nrows += 1
         if row[0] == 0.0:
@@ -541,7 +538,7 @@ def read_binary(path: str, factor: float) -> dict[str, np.ndarray]:
         for c in cols:
             out[c].append(row[c])
     A = {label: factor * np.array(out[c], dtype=np.float64) for label, c in BINARY_COLUMNS.items()}
-    print(f"[INFO] binary: {len(next(iter(A.values())))} configs ({nrows} rows) from {path}")
+    logger.info(f"binary: {len(next(iter(A.values())))} configs ({nrows} rows) from {path}")
     return A
 
 
@@ -554,7 +551,7 @@ def write_table(path: str, keys: list[tuple[str, int]], A: dict[str, np.ndarray]
         fh.write("# stream config " + " ".join(names) + "\n")
         for i, (s, c) in enumerate(keys):
             fh.write(f"{s} {c} " + " ".join(repr(float(A[n][i])) for n in names) + "\n")
-    print(f"[DONE] wrote {len(keys)} configs x {len(names)} A-observables -> {path}")
+    logger.info(f"wrote {len(keys)} configs x {len(names)} A-observables -> {path}")
 
 
 def main(argv=None):
@@ -580,7 +577,7 @@ def main(argv=None):
         tables.append(([("oldbin", i) for i in range(len(A["A002"]))], A))
     if args.densecode:
         par = read_params(args.param)
-        print(f"[INFO] parameters from {args.param}: Ns={par['Ns']} Nt={par['Nt']} "
+        logger.info(f"parameters from {args.param}: Ns={par['Ns']} Nt={par['Nt']} "
               f"Nc={par['Nc']} rooting={par['rooting']} workers={par['workers']}")
         rows = read_densecode(args.densecode, pattern=args.pattern, extra_pattern=args.extra_pattern,
                               Ns=par['Ns'], Nt=par['Nt'], NfNc=par['NfNc'], workers=par['workers'])
@@ -593,7 +590,7 @@ def main(argv=None):
     for _, A in tables:
         dropped = [n for n in A if n not in names]
         if dropped:
-            print(f"[WARN] dropping A-observables missing from another source: {dropped}")
+            logger.warn(f"dropping A-observables missing from another source: {dropped}")
     keys = [k for ks, _ in tables for k in ks]
     A = {n: np.concatenate([A[n] for _, A in tables]) for n in names}
     write_table(args.out, keys, A)

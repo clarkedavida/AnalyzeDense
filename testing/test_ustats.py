@@ -11,6 +11,8 @@ import itertools
 import numpy as np
 import pytest
 
+from latqcdtools.base.logger import ToolboxException
+
 import make_table as dc
 
 
@@ -54,7 +56,7 @@ def test_mix_of_identical_arrays_equals_single_power(arrays, k):
 
 
 def test_mix_rejects_unequal_lengths():
-    with pytest.raises(ValueError):
+    with pytest.raises(ToolboxException):
         dc._u_stat_mix([np.ones(5), np.ones(6)])
 
 
