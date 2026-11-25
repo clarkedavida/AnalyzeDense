@@ -4,9 +4,10 @@
 #
 # J. Goswami, C. Schmidt, D. Clarke
 #
-# Step 1 of the analysis. Reads per-configuration measurements from
-#   - DenseCode text output (dens* files per stream), and/or
-#   - an old-style GMP binary file (e.g. dens10.bin),
+# Step 1 of the analysis. Reads per-configuration measurements from the sources
+# listed in a sources file (see sources.py), currently
+#   - DenseCode text output (dens* files per stream), and
+#   - old-style GMP binary files (e.g. dens10.bin),
 # and writes one table with one row per configuration and one column per
 # A-observable (A002, A011, ..., A400). cumulants.py turns that table into
 # cumulants.
@@ -16,16 +17,21 @@
 # using formulas/formula.txt.
 #
 # Usage:
-#   python3 make_table.py --densecode STREAMDIR [STREAMDIR ...] --out table.txt [--param FILE]
-#   python3 make_table.py --binary dens10.bin --out table.txt
-#   python3 make_table.py --binary dens10.bin --densecode _s* ... --out table.txt   (combined)
+#   python3 make_table.py SOURCES --out table.txt [--param FILE] [--rebuild]
+#
+# The table is rewritten on every run from the sources as they are listed now. The
+# D-composites of each DenseCode config are kept in a cache next to the table
+# (table.cache.json), so a run only reads configs that are new or whose files
+# changed. See Cache below for when the cache is discarded; --rebuild ignores it.
 #
 # Ns, Nt, Nc, rooting and workers come from AnalyzeDense.param, or from the file given
-# with --param (see paramfile.py). They are only needed with --densecode.
+# with --param (see paramfile.py).
 #
 
 import os
 import re
+import json
+import hashlib
 import glob
 import fnmatch
 import argparse
@@ -39,6 +45,7 @@ from latqcdtools.base.check import checkEqualLengths
 from latqcdtools.base.speedify import parallel_function_eval
 
 from paramfile import read_params, add_param_argument
+from sources import Key, read_sources, string, number, one_path, dir_globs
 
 VERSION = "DOBS_JSONL_v2_unbiased_pools_2026-03-04_softExtra"
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -393,26 +400,91 @@ def compute_composites(base: dict, Ns: float, Nt: float, NfNc: float) -> dict[st
     return composites
 
 
+# =============================================================================
+# Cache of D-composites between runs
+# =============================================================================
+def file_fingerprint(paths: list[str]) -> str:
+    """
+    Short hash of the names, sizes and modification times of the files of one config.
+    It changes when a file is added, removed, rewritten or replaced.
+    """
+    h = hashlib.sha1()
+    for p in paths:
+        st = os.stat(p)
+        h.update(f"{os.path.abspath(p)} {st.st_size} {st.st_mtime_ns}\n".encode())
+    return h.hexdigest()[:16]
+
+
+class Cache:
+    """
+    D-composites per (stream, config) from earlier runs, stored as JSON next to the table.
+    An entry is used only while the fingerprint of the config's files is unchanged. The
+    whole cache is discarded when VERSION or a parameter the D-composites depend on
+    (Ns, Nt, NfNc) changed. A-observables are not cached: they are cheap to get from the
+    D-composites, so editing formulas/formula.txt does not need a rebuild.
+    The file written by save() holds only the configs used in this run.
+    """
+
+    def __init__(self, path: str, par: dict, rebuild: bool = False):
+        self.path = path
+        self.meta = {"version": VERSION, "Ns": par["Ns"], "Nt": par["Nt"], "NfNc": par["NfNc"]}
+        self.old, self.new = {}, {}
+        if rebuild or not os.path.exists(path):
+            return
+        try:
+            with open(path) as fh:
+                data = json.load(fh)
+        except ValueError as e:
+            logger.warn(f"cannot read {path} ({e}): reading all configs")
+            return
+        if data.get("meta") != self.meta:
+            logger.info(f"{path} was made with {data.get('meta')}, now {self.meta}: reading all configs")
+            return
+        names = data["names"]
+        for k, (fp, vals) in data["configs"].items():
+            s, c = k.rsplit(" ", 1)
+            self.old[(s, int(c))] = (fp, dict(zip(names, vals)))
+
+    def get(self, key, fp):
+        """D-composites of key if its files are unchanged, else None."""
+        hit = self.old.get(key)
+        if hit is None or hit[0] != fp:
+            return None
+        self.new[key] = hit
+        return hit[1]
+
+    def put(self, key, fp, D):
+        self.new[key] = (fp, D)
+
+    def save(self):
+        if not self.new:
+            return
+        names = list(next(iter(self.new.values()))[1])
+        data = {"meta": self.meta, "names": names,
+                "configs": {f"{s} {c}": [fp, [D[n] for n in names]]
+                            for (s, c), (fp, D) in sorted(self.new.items())}}
+        tmp = self.path + ".tmp"
+        with open(tmp, "w") as fh:
+            json.dump(data, fh, separators=(",", ":"))
+        os.replace(tmp, self.path)     # never leave a half-written cache
+        logger.info(f"cached D-composites of {len(self.new)} configs -> {self.path}")
+
+
 def _config_task(task):
-    stream, cfg, paths, s = task
+    stream, cfg, paths, s, fp = task
     try:
         R = read_config(paths, s['extra_pattern'])
         comps = compute_composites({(stream, cfg): R}, s['Ns'], s['Nt'], s['NfNc'])
         nvec = (len(R['r1_ll_sh']), len(R['r1_ll_ind']))
-        return stream, cfg, {name: float(m[(stream, cfg)]) for name, m in comps.items()}, nvec, None
+        return stream, cfg, {name: float(m[(stream, cfg)]) for name, m in comps.items()}, nvec, fp, None
     except Exception as e:
-        return stream, cfg, None, None, f"{type(e).__name__}: {e}"
+        return stream, cfg, None, None, fp, f"{type(e).__name__}: {e}"
 
 
-def read_densecode(stream_dirs: list[str], *, pattern: str, extra_pattern: str,
-                   Ns: float, Nt: float, NfNc: float, workers: int = 1):
-    """
-    D-composites of every configuration in stream_dirs → list of (stream, config, {D: value}),
-    sorted by stream and config. Configs that fail to read are skipped with a warning.
-    """
-    settings = dict(extra_pattern=extra_pattern, Ns=Ns, Nt=Nt, NfNc=NfNc)
-    tasks = []
-    for d in sorted(set(stream_dirs)):
+def scan_densecode(stream_dirs: list[str], pattern: str, extra_pattern: str):
+    """Files of every configuration in stream_dirs → list of (stream, config, sorted paths)."""
+    found = []
+    for d in stream_dirs:
         by_cfg = {}
         for pat in (pattern, extra_pattern):
             for p in glob.glob(os.path.join(d, pat)):
@@ -424,27 +496,51 @@ def read_densecode(stream_dirs: list[str], *, pattern: str, extra_pattern: str,
         if not by_cfg:
             logger.warn(f"no files in {d}")
             continue
-        first = sorted(by_cfg[min(by_cfg)])[0]
-        stream, _ = parse_stream_config(first)
-        for c in sorted(by_cfg):
-            tasks.append((stream, c, sorted(by_cfg[c]), settings))
+        stream, _ = parse_stream_config(sorted(by_cfg[min(by_cfg)])[0])
+        found += [(stream, c, sorted(by_cfg[c])) for c in sorted(by_cfg)]
+    return found
 
-    results = parallel_function_eval(_config_task, tasks, nproc=workers)
 
-    rows, seen, nvecs = [], set(), Counter()
-    for stream, cfg, D, nvec, err in results:
+def read_densecode(stream_dirs: list[str], *, pattern: str, extra_pattern: str,
+                   Ns: float, Nt: float, NfNc: float, workers: int = 1, cache=None):
+    """
+    D-composites of every configuration in stream_dirs → list of (stream, config, {D: value}),
+    sorted by stream and config. Configs that fail to read are skipped with a warning.
+    With a Cache, configs whose files are unchanged since the last run are taken from it,
+    and only the others are read.
+    """
+    settings = dict(extra_pattern=extra_pattern, Ns=Ns, Nt=Nt, NfNc=NfNc)
+    rows, tasks = [], []
+    for stream, c, paths in scan_densecode(sorted(set(stream_dirs)), pattern, extra_pattern):
+        fp = file_fingerprint(paths)
+        D = cache.get((stream, c), fp) if cache is not None else None
+        if D is not None:
+            rows.append((stream, c, D, None))
+        else:
+            tasks.append((stream, c, paths, settings, fp))
+    ncached = len(rows)
+
+    results = parallel_function_eval(_config_task, tasks, nproc=workers) if tasks else []
+    for stream, cfg, D, nvec, fp, err in results:
         if err is not None:
             logger.warn(f"stream {stream} cfg {cfg} failed: {err}")
             continue
+        rows.append((stream, cfg, D, nvec))
+        if cache is not None:
+            cache.put((stream, cfg), fp, D)
+
+    seen, nvecs = set(), Counter()
+    for stream, cfg, _, nvec in rows:
         if (stream, cfg) in seen:
             raise ValueError(f"stream {stream} cfg {cfg} found in more than one directory")
         seen.add((stream, cfg))
-        nvecs[nvec] += 1
-        rows.append((stream, cfg, D))
-    rows.sort(key=lambda r: (stream_sort_key(r[0]), r[1]))
-    logger.info(f"DenseCode: {len(rows)} configs from {len(set(stream_dirs))} stream directories")
+        if nvec is not None:
+            nvecs[nvec] += 1
+    rows = sorted(((s, c, D) for s, c, D, _ in rows), key=lambda r: (stream_sort_key(r[0]), r[1]))
+    logger.info(f"DenseCode: {len(rows)} configs from {len(set(stream_dirs))} stream directories "
+                f"({ncached} unchanged since the last run, {len(rows) - ncached} read)")
     for (n_main, n_extra), count in sorted(nvecs.items(), key=lambda kv: -kv[1]):
-        logger.info(f"{count} configs with {n_main} main + {n_extra} extra D1 noise vectors")
+        logger.info(f"{count} configs read with {n_main} main + {n_extra} extra D1 noise vectors")
     return rows
 
 
@@ -554,45 +650,104 @@ def write_table(path: str, keys: list[tuple[str, int]], A: dict[str, np.ndarray]
     logger.info(f"wrote {len(keys)} configs x {len(names)} A-observables -> {path}")
 
 
-def main(argv=None):
-    ap = argparse.ArgumentParser(description="Build a table of A-observables per configuration "
-                                             "from DenseCode output and/or an old GMP binary file.")
-    ap.add_argument("--out", required=True, help="output table")
-    ap.add_argument("--densecode", nargs="+", metavar="STREAMDIR", help="DenseCode stream directories")
-    ap.add_argument("--pattern", default="densl*.*", help="DenseCode files with D1..D4 (default densl*.*)")
-    ap.add_argument("--extra-pattern", default="d1_densl*.*", help="DenseCode D1-only files (default d1_densl*.*)")
-    add_param_argument(ap)
-    ap.add_argument("--binary", help="old GMP binary file, e.g. dens10.bin")
-    ap.add_argument("--binary-factor", type=float, default=4/3,
-                    help="factor applied to binary A values (default 4/3 undoes the Nc*Nf=3/4 "
-                         "factor already included in those files)")
-    args = ap.parse_args(argv)
+# =============================================================================
+# Sources: one reader per measurement format
+# =============================================================================
+# Each reader takes the options of one [type] section of the sources file (see
+# sources.py), the run parameters and a Cache (or None), and returns (keys, {A-name: array}) with one
+# key (stream, config) per row. To support a new format (e.g. SIMULATeQCD), write
+# such a reader and add an entry to SOURCE_TYPES with the keys its section takes.
 
-    if not args.densecode and not args.binary:
-        ap.error("give --densecode and/or --binary")
+def binary_source(opts: dict, par: dict, cache):
+    # Reading the binary takes seconds, so it is not cached.
+    A = read_binary(opts["path"], opts["factor"])
+    return [(opts["stream"], i) for i in range(len(A["A002"]))], A
 
-    tables = []   # (keys, A); binary rows come first
-    if args.binary:
-        A = read_binary(args.binary, args.binary_factor)
-        tables.append(([("oldbin", i) for i in range(len(A["A002"]))], A))
-    if args.densecode:
-        par = read_params(args.param)
-        logger.info(f"parameters from {args.param}: Ns={par['Ns']} Nt={par['Nt']} "
-              f"Nc={par['Nc']} rooting={par['rooting']} workers={par['workers']}")
-        rows = read_densecode(args.densecode, pattern=args.pattern, extra_pattern=args.extra_pattern,
-                              Ns=par['Ns'], Nt=par['Nt'], NfNc=par['NfNc'], workers=par['workers'])
-        if not rows:
-            raise SystemExit("No DenseCode configurations could be read.")
-        tables.append(([(s, c) for s, c, _ in rows], densecode_A(rows, read_formula_txt(A_FORMULAS))))
+
+def densecode_source(opts: dict, par: dict, cache):
+    rows = read_densecode(opts["dirs"], pattern=opts["pattern"], extra_pattern=opts["extra_pattern"],
+                          Ns=par["Ns"], Nt=par["Nt"], NfNc=par["NfNc"], workers=par["workers"],
+                          cache=cache)
+    if not rows:
+        raise ValueError("no configurations could be read")
+    return [(s, c) for s, c, _ in rows], densecode_A(rows, read_formula_txt(A_FORMULAS))
+
+
+SOURCE_TYPES = {
+    "binary": (binary_source, {
+        "path":   Key(one_path),
+        # 4/3 undoes the Nc*Nf = 3/4 factor already included in the old binary files
+        "factor": Key(number, required=False, default=4/3),
+        # the binary has no stream or configuration numbers: rows get (stream, row index)
+        "stream": Key(string, required=False, default="oldbin"),
+    }),
+    "densecode": (densecode_source, {
+        "dirs":          Key(dir_globs),          # stream directories (globs allowed)
+        "pattern":       Key(string),             # files with D1..D4
+        "extra_pattern": Key(string),             # D1-only files
+    }),
+}
+
+
+def read_all_sources(sources, par: dict, cache=None):
+    """Rows of every source, in file order → (keys, {A: array}). Repeated keys are errors."""
+    tables = []
+    for src in sources:
+        logger.info(f"reading [{src.label}] ({src.where})")
+        reader = SOURCE_TYPES[src.type][0]
+        try:
+            keys, A = reader(src.opts, par, cache)
+        except ValueError as e:
+            raise ValueError(f"[{src.label}] ({src.where}): {e}") from None
+        tables.append((src, keys, A))
+
+    owner = {}
+    for src, keys, _ in tables:
+        for k in keys:
+            if k in owner:
+                raise ValueError(f"stream {k[0]} config {k[1]} comes from both [{owner[k].label}] "
+                                 f"({owner[k].where}) and [{src.label}] ({src.where})")
+            owner[k] = src
 
     # Keep the A-observables present in every source, in the order of the first source
-    names = [n for n in tables[0][1] if all(n in A for _, A in tables)]
-    for _, A in tables:
+    names = [n for n in tables[0][2] if all(n in A for _, _, A in tables)]
+    for src, _, A in tables:
         dropped = [n for n in A if n not in names]
         if dropped:
-            logger.warn(f"dropping A-observables missing from another source: {dropped}")
-    keys = [k for ks, _ in tables for k in ks]
-    A = {n: np.concatenate([A[n] for _, A in tables]) for n in names}
+            logger.warn(f"[{src.label}]: dropping A-observables missing from another source: {dropped}")
+    keys = [k for _, ks, _ in tables for k in ks]
+    A = {n: np.concatenate([A[n] for _, _, A in tables]) for n in names}
+    return keys, A
+
+
+def cache_path(table: str) -> str:
+    """Cache file kept next to the table: table_b7054.txt -> table_b7054.cache.json."""
+    return os.path.splitext(table)[0] + ".cache.json"
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description="Build a table of A-observables per configuration "
+                                             "from the measurements listed in a sources file.")
+    ap.add_argument("sources", help="sources file listing where the measurements are (see sources.py)")
+    ap.add_argument("--out", required=True, help="output table")
+    add_param_argument(ap)
+    ap.add_argument("--rebuild", action="store_true",
+                    help="ignore the cache of D-composites from earlier runs and read every config")
+    args = ap.parse_args(argv)
+
+    schema = {t: keys for t, (_, keys) in SOURCE_TYPES.items()}
+    try:
+        sources = read_sources(args.sources, schema)
+        par = read_params(args.param)
+        logger.info(f"parameters from {args.param}: Ns={par['Ns']} Nt={par['Nt']} "
+                    f"Nc={par['Nc']} rooting={par['rooting']} workers={par['workers']}")
+        cache = Cache(cache_path(args.out), par, rebuild=args.rebuild)
+        try:
+            keys, A = read_all_sources(sources, par, cache)
+        finally:
+            cache.save()      # keep what was read, even if a later source fails
+    except ValueError as e:
+        logger.TBError(e)
     write_table(args.out, keys, A)
 
 

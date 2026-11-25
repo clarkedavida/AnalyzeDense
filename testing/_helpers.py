@@ -103,9 +103,13 @@ def run_pipeline(workdir: str) -> dict:
             fh.write(f"{k} = {p[k]}\n")
         fh.write("Nc = 3\nrooting = 1/4\nworkers = 4\n")
 
-    r = run(["make_table.py", "--densecode", *p["streams"],
-             "--pattern", p["pattern"], "--extra-pattern", p["extra_pattern"],
-             "--param", param, "--out", table])
+    sources = os.path.join(workdir, "test_sources.txt")
+    with open(sources, "w") as fh:
+        fh.write("[densecode]\n")
+        fh.write("dirs = " + " ".join(os.path.join(CODEDIR, s) for s in p["streams"]) + "\n")
+        fh.write(f"pattern = {p['pattern']}\nextra_pattern = {p['extra_pattern']}\n")
+
+    r = run(["make_table.py", sources, "--param", param, "--out", table])
     # make_table.py only warns when a config fails; a test should fail instead.
     if "failed" in r.stdout:
         raise RuntimeError(f"Some configs failed in make_table.py:\n{r.stdout}")

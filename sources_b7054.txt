@@ -1,0 +1,13 @@
+# Sources for the b7054 production analysis (analyze.bash). See sources.py for the format.
+# Each [type] section is one location; repeat a type for locations whose files are named
+# differently.
+
+# Old measurements. Uncomment to include them.
+# [binary]
+# path   = /work/data/dbollweg/nt16/binary_files/b7054/dens10.bin
+# factor = 4/3
+
+[densecode jishnu]
+dirs          = /work/data/jishnu/b7054_measurements/_s*
+pattern       = densl*.*
+extra_pattern = d1_densl*.*

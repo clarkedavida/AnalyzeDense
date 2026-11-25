@@ -1,0 +1,7 @@
+# Sources for the example HotQCD configurations in str0/ and str1/ (run.bash).
+# Relative paths are relative to this file. See sources.py for the format.
+
+[densecode]
+dirs          = str0 str1
+pattern       = dens1*.*
+extra_pattern = dens2*.*

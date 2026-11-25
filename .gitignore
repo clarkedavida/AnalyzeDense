@@ -1,11 +1,8 @@
-# Written by run.bash / analyze.bash and by the tests
+# Written by run.bash / analyze.bash and by the tests (tables and their caches)
 table_*.txt
+*.cache.json
+*.cache.json.tmp
 cumulants_*.txt
 __pycache__
 .pytest_cache
 *.bak
-
-# Local data from the old pipeline / external comparisons; not part of the repo
-*.pkl
-shared_dobsjson
-freeze_out_obs.nt16
