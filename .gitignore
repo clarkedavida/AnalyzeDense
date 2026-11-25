@@ -8,7 +8,4 @@ __pycache__
 *.bak
 
 # Production runs (see analyze.bash); only the examples are tracked
-sources_*.txt
-!sources_example.txt
-*.param
-!example.param
+production/*
