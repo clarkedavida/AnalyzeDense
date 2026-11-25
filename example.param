@@ -1,5 +1,5 @@
-# Parameters read by make_table.py and cumulants.py (pass --param to use another file).
-# These values are for the example configurations in str0/ and str1/.
+# Example parameter file, for the configurations in str0/ and str1/ (run.bash).
+# Copy it to <tag>.param for a production run; those copies are not tracked by git.
 Ns      = 40      # spatial extent
 Nt      = 8       # temporal extent
 Nc      = 3       # number of colors

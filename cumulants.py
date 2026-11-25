@@ -13,11 +13,11 @@
 # The output file is overwritten. Its header records Ns, Nt, beta, T and nblocks.
 #
 # Usage:
-#   python3 cumulants.py table.txt [--param FILE] [--out FILE]
+#   python3 cumulants.py table.txt --param FILE [--out FILE]
 #
 # The default output file is cumulants_Ns<Ns>Nt<Nt>b<beta>.txt, e.g. cumulants_Ns40Nt8b6260.txt.
-# beta, Ns, Nt, Nc, rooting and nblocks come from AnalyzeDense.param, or from the
-# file given with --param (see paramfile.py).
+# beta, Ns, Nt, Nc, rooting and nblocks come from the parameter file given with
+# --param (see paramfile.py).
 #
 
 import os

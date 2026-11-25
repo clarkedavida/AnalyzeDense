@@ -96,7 +96,7 @@ def run_pipeline(workdir: str) -> dict:
                                f"stdout:\n{r.stdout}\nstderr:\n{r.stderr}")
         return r
 
-    # Own parameter file, so the test does not depend on edits to AnalyzeDense.param
+    # Own parameter file, so the test does not depend on edits to example.param
     param = os.path.join(workdir, "test.param")
     with open(param, "w") as fh:
         for k in ("Ns", "Nt", "beta", "nblocks"):
@@ -116,7 +116,7 @@ def run_pipeline(workdir: str) -> dict:
 
     run(["cumulants.py", table, "--param", param, "--out", cumtable])
 
-    rows = mt.read_densecode([os.path.join(CODEDIR, s) for s in p["streams"]],
+    rows = mt.read_configs([os.path.join(CODEDIR, s) for s in p["streams"]],
                              pattern=p["pattern"], extra_pattern=p["extra_pattern"],
                              Ns=p["Ns"], Nt=p["Nt"], NfNc=p["NfNc"], workers=4)
     keys, A = cu.read_table(table)

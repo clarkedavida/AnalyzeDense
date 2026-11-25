@@ -1,4 +1,5 @@
 # Sources for the example HotQCD configurations in str0/ and str1/ (run.bash).
+# Copy it to sources_<tag>.txt for a production run; those copies are not tracked by git.
 # Relative paths are relative to this file. See sources.py for the format.
 
 [densecode]

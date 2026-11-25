@@ -18,7 +18,7 @@ import sources as so
 from test_binary import write_binary
 
 SCHEMA = {t: keys for t, (_, keys) in mt.SOURCE_TYPES.items()}
-PAR = dict(Ns=40, Nt=8, NfNc=0.75, workers=2)
+PAR = dict(Ns=40, Nt=8, NfNc=0.75, beta=6.26, workers=2)
 
 
 def write(path, text):
@@ -52,12 +52,13 @@ extra_pattern = dens2*.*
     assert srcs[0].opts == {"path": str(tmp_path / "old.bin"), "factor": 4/3, "stream": "oldbin"}
     assert srcs[1].opts["dirs"] == [str(tmp_path / "sa"), str(tmp_path / "sb")]
     assert srcs[2].opts == {"dirs": [str(tmp_path / "other"), str(tmp_path / "sa")],
-                            "pattern": "dens1*.*", "extra_pattern": "dens2*.*"}
+                            "pattern": "dens1*.*", "extra_pattern": "dens2*.*", "stream": "file"}
 
 
 @pytest.mark.parametrize("text, msg", [
     ("", "no sources"),
-    ("[simulateqcd]\n", "expected \\[type\\]"),
+    ("[unknowncode]\n", "expected \\[type\\]"),
+    ("[densecode]\ndirs = d\npattern = a\nextra_pattern = b\nstream = name\n", "expected one of file, dir"),
     ("dirs = x\n", "before the first"),
     ("[densecode]\ndirs = d\npattern = a\n", "missing extra_pattern"),
     ("[densecode]\ndirs = d\npattern = a\nextra_pattern = b\nfoo = 1\n", "unknown key 'foo'"),

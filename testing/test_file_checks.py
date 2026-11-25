@@ -77,7 +77,7 @@ def test_second_main_file(cfg, tmp_path):
     main, extra = cfg
     copy = tmp_path / (main.name.replace("dens1", "dens1x"))
     shutil.copy(main, copy)
-    with pytest.raises(ValueError, match="exactly one main file"):
+    with pytest.raises(ValueError, match="exactly one main run"):
         mt.read_config([str(main), str(copy), str(extra)], H.PIPE["extra_pattern"])
 
 

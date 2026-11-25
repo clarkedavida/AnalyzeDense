@@ -19,14 +19,25 @@
 #   extra_pattern = d1_densl*.*
 #
 #   [densecode]
-#   dirs          = /somewhere/else/streamA
-#                   /somewhere/else/streamB      # continuation lines are indented
-#   pattern       = dens1*.*
-#   extra_pattern = dens2*.*
+#   dirs          = /somewhere/else/_s33
+#                   /somewhere/else/_s34         # continuation lines are indented
+#   pattern       = dens0l*
+#   extra_pattern = dens1l*
+#   stream        = dir                          # file names hold no stream number
 #
-# A type may appear any number of times, so locations with different file names
-# are simply different sections. '#' starts a comment. Relative paths are taken
-# relative to the directory of the sources file, and globs are expanded here.
+#   [simulateqcd]
+#   dirs          = /somewhere/else/_s*
+#   pattern       = *_taylor0_*
+#   extra_pattern = *_taylor1_*
+#
+# Types: [binary] (old GMP binary file), [densecode] and [simulateqcd] (one directory
+# per stream, one file or set of files per configuration). For the last two, pattern
+# matches the main run (D1..D4) and extra_pattern the D1-only runs, and stream says
+# where the stream name comes from: "file" (default; ..._<stream>.<config>) or "dir"
+# (the directory name). A type may appear any number of times, so locations with
+# different file names are simply different sections. '#' starts a comment.
+# Relative paths are taken relative to the directory of the sources file, and globs
+# are expanded here.
 #
 # Which types exist and which keys each takes is not fixed here: read_sources is
 # given a schema {type: {key: Key}} (see SOURCE_TYPES in make_table.py), so a new
@@ -66,6 +77,15 @@ def string(val: str, _base: str) -> str:
 
 def number(val: str, _base: str) -> float:
     return real(val)
+
+
+def choice(*allowed: str):
+    """Converter that accepts one of the given words."""
+    def convert(val: str, _base: str) -> str:
+        if val not in allowed:
+            raise ValueError(f"expected one of {', '.join(allowed)}, got {val!r}")
+        return val
+    return convert
 
 
 def one_path(val: str, base: str) -> str:

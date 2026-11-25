@@ -4,8 +4,11 @@
 # Reader for the shared parameter file (paramfile.read_params).
 #
 
+import os
+
 import pytest
 
+import _helpers as H
 import paramfile as pf
 
 GOOD = """# comment line
@@ -33,8 +36,8 @@ def test_reads_and_types(tmp_path):
     assert isinstance(par["Ns"], int) and isinstance(par["beta"], float)
 
 
-def test_default_file_is_valid():
-    pf.read_params()
+def test_example_file_is_valid():
+    pf.read_params(os.path.join(H.CODEDIR, "example.param"))
 
 
 @pytest.mark.parametrize("text, msg", [

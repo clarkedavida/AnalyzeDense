@@ -3,9 +3,8 @@
 #
 # D. Clarke
 #
-# Reads the run parameters shared by make_table.py and cumulants.py. By default
-# both read AnalyzeDense.param next to this file; either script takes --param
-# to read another file instead. The format is one "key = value" per line, with
+# Reads the run parameters shared by make_table.py and cumulants.py. Both take
+# the parameter file with --param; example.param is an example. The format is one "key = value" per line, with
 # '#' starting a comment:
 #
 #   Ns      = 40      # spatial extent
@@ -20,12 +19,7 @@
 # returns the derived NfNc = rooting * Nc, the normalization the code uses.
 #
 
-import os
 from fractions import Fraction
-
-HERE = os.path.dirname(os.path.abspath(__file__))
-DEFAULT_PARAM = os.path.join(HERE, "AnalyzeDense.param")
-
 
 def real(val: str) -> float:
     """A float, also accepting a fraction such as 1/4."""
@@ -36,7 +30,7 @@ def real(val: str) -> float:
 PARAM_TYPES = {"Ns": int, "Nt": int, "Nc": int, "rooting": real, "workers": int, "beta": real, "nblocks": int}
 
 
-def read_params(path: str = DEFAULT_PARAM) -> dict:
+def read_params(path: str) -> dict:
     """
     Read a parameter file → {key: value}, plus the derived NfNc = rooting * Nc.
     Unknown, repeated or missing keys are errors.
@@ -68,6 +62,6 @@ def read_params(path: str = DEFAULT_PARAM) -> dict:
 
 
 def add_param_argument(ap) -> None:
-    ap.add_argument("--param", default=DEFAULT_PARAM,
+    ap.add_argument("--param", required=True,
                     help="parameter file with Ns, Nt, Nc, rooting, workers, beta and nblocks "
-                         "(default AnalyzeDense.param next to this script)")
+                         "(e.g. example.param)")

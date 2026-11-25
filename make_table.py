@@ -6,26 +6,28 @@
 #
 # Step 1 of the analysis. Reads per-configuration measurements from the sources
 # listed in a sources file (see sources.py), currently
-#   - DenseCode text output (dens* files per stream), and
+#   - DenseCode text output (dens* files per stream),
+#   - SIMULATeQCD Taylor-measurement output (<mass>_taylor* files per stream), and
 #   - old-style GMP binary files (e.g. dens10.bin),
 # and writes one table with one row per configuration and one column per
 # A-observable (A002, A011, ..., A400). cumulants.py turns that table into
 # cumulants.
 #
-# For DenseCode output, the D-composites of each configuration are built from
-# the noise vectors with unbiased U-statistics, then converted to A-observables
-# using formulas/formula.txt.
+# For DenseCode and SIMULATeQCD output, the D-composites of each configuration are
+# built from the noise vectors with unbiased U-statistics, then converted to
+# A-observables using formulas/formula.txt. SIMULATeQCD files are first turned into
+# the same per-vector table as a DenseCode file, so both share everything after that.
 #
 # Usage:
-#   python3 make_table.py SOURCES --out table.txt [--param FILE] [--rebuild]
+#   python3 make_table.py SOURCES --param FILE --out table.txt [--rebuild]
 #
 # The table is rewritten on every run from the sources as they are listed now. The
 # D-composites of each DenseCode config are kept in a cache next to the table
 # (table.cache.json), so a run only reads configs that are new or whose files
 # changed. See Cache below for when the cache is discarded; --rebuild ignores it.
 #
-# Ns, Nt, Nc, rooting and workers come from AnalyzeDense.param, or from the file given
-# with --param (see paramfile.py).
+# Ns, Nt, Nc, rooting and workers come from the parameter file given with --param
+# (see paramfile.py).
 #
 
 import os
@@ -45,7 +47,7 @@ from latqcdtools.base.check import checkEqualLengths
 from latqcdtools.base.speedify import parallel_function_eval
 
 from paramfile import read_params, add_param_argument
-from sources import Key, read_sources, string, number, one_path, dir_globs
+from sources import Key, read_sources, string, number, one_path, dir_globs, choice
 
 VERSION = "DOBS_JSONL_v2_unbiased_pools_2026-03-04_softExtra"
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -53,23 +55,30 @@ A_FORMULAS = os.path.join(HERE, "formulas", "formula.txt")
 
 
 # =============================================================================
-# DenseCode text output
+# Per-noise-vector output: file names
 # =============================================================================
-DENS_NAME = re.compile(r'.*?(?:_(?P<stream_num>\d+)|(?P<stream>[A-Za-z]))\.(?P<config>\d+)(?:\.d)?\Z')
+# Stream and configuration from a file name: ..._<stream>.<config>, where <stream> is
+# digits (DenseCode, e.g. dens1..._000.6300), s<digits> (SIMULATeQCD, e.g. ..._s1.1480)
+# or a single letter. With stream = dir in the sources file, the stream is the
+# directory name instead and only <config> is taken from the file name.
+DENS_NAME = re.compile(r'.*?(?:_(?P<stream_num>s?\d+)|(?P<stream>[A-Za-z]))\.(?P<config>\d+)(?:\.d)?\Z')
+CONFIG_NAME = re.compile(r'.*\.(?P<config>\d+)(?:\.d)?\Z')
 
 
-def parse_stream_config(fname: str) -> tuple[str, int]:
-    m = DENS_NAME.match(os.path.basename(fname))
+def parse_stream_config(fname: str, stream: str = None) -> tuple[str, int]:
+    """(stream, config) of a file; with stream given, only the config is parsed."""
+    m = (CONFIG_NAME if stream else DENS_NAME).match(os.path.basename(fname))
     if not m:
-        raise ValueError(f"Unrecognized dens filename: {os.path.basename(fname)}")
-    return m.group('stream_num') or m.group('stream'), int(m.group('config'))
+        raise ValueError(f"Unrecognized measurement filename: {os.path.basename(fname)}")
+    return stream or m.group('stream_num') or m.group('stream'), int(m.group('config'))
 
 
 def stream_sort_key(s: str):
-    return (0, s) if not s.isdigit() else (1, int(s))
+    """Natural order: 2 before 10, s2 before s10."""
+    return tuple(int(t) if t.isdigit() else t for t in re.split(r'(\d+)', s))
 
 
-def read_txt_to_df(path: str) -> pd.DataFrame:
+def check_newline(path: str) -> None:
     with open(path, "rb") as fh:
         fh.seek(0, os.SEEK_END)
         if fh.tell() == 0:
@@ -77,18 +86,112 @@ def read_txt_to_df(path: str) -> pd.DataFrame:
         fh.seek(-1, os.SEEK_END)
         if fh.read(1) != b"\n":
             raise ValueError("does not end with a newline (truncated write?)")
-    df = pd.read_csv(
-        path, header=None, sep=r'\s+', usecols=[0, 1, 2, 3, 4],
-        names=['opid', 'randNo', 'quark_mass', 'Re', 'Im'],
-        dtype={'opid': 'int16', 'randNo': 'int32', 'quark_mass': 'float64', 'Re': 'float64', 'Im': 'float64'},
-        engine='c', memory_map=True, na_filter=False
-    )
+
+
+def check_finite(df: pd.DataFrame) -> pd.DataFrame:
     for col in ('quark_mass', 'Re', 'Im'):
         if not np.isfinite(df[col].to_numpy()).all():
             raise ValueError(f"NaN/Inf in {col}")
     if (df['opid'] <= 0).any():
         raise ValueError("invalid opid")
     return df
+
+
+# =============================================================================
+# DenseCode text output: one file holds both masses
+# =============================================================================
+def read_txt_to_df(path: str) -> pd.DataFrame:
+    """DenseCode file → rows (opid, randNo, quark_mass, Re, Im)."""
+    check_newline(path)
+    df = pd.read_csv(
+        path, header=None, sep=r'\s+', usecols=[0, 1, 2, 3, 4],
+        names=['opid', 'randNo', 'quark_mass', 'Re', 'Im'],
+        dtype={'opid': 'int16', 'randNo': 'int32', 'quark_mass': 'float64', 'Re': 'float64', 'Im': 'float64'},
+        engine='c', memory_map=True, na_filter=False
+    )
+    return check_finite(df)
+
+
+# =============================================================================
+# SIMULATeQCD output (main_taylorMeasurement): one file per mass
+# =============================================================================
+# Files are named <mass>_<output_file>, e.g. 0.001320_taylor0_l6416f21b7010m00132m0357_s1.1480.
+# Each has '# key = value' header lines with the run parameters, a column header
+#   # Mass  Random Vector  Operator 1  Operator 11 ...
+# and then one line per noise vector: mass, vector, then ( Re Im ) per operator, '#'.
+# Values are already divided by 3V like DenseCode's; the files <...>.collected only
+# hold means and are not used. SIMULATeQCD numbers an operator by one decimal digit
+# per D^-1 factor, digit = (derivative order + 1); DenseCode packs the same digits in
+# base 5. Map to DenseCode IDs (from the SIMULATeQCD taylor0.param):
+SIMULATEQCD_TO_DENSECODE = {
+    1: 1, 2: 2, 3: 3, 4: 4, 5: 5, 11: 6, 21: 11, 22: 12, 23: 13, 24: 14, 31: 16, 32: 17, 33: 18,
+    221: 61, 222: 62, 223: 63, 2221: 311, 2222: 312,
+}
+_SQ_PUNCT = str.maketrans("()#", "   ")
+SQ_MASS_PREFIX = re.compile(r'^[0-9.eE+-]+_')
+
+
+def read_simulateqcd_file(path: str, expect: dict) -> pd.DataFrame:
+    """
+    One SIMULATeQCD file → rows (opid, randNo, quark_mass, Re, Im) with DenseCode opids.
+    The header must match expect: Lattice = Ns Ns Ns Nt, beta, conf_nr = config, and
+    the file must hold at least num_random_vectors vectors (else it is still being written).
+    """
+    check_newline(path)
+    header, ids, rows = {}, None, []
+    with open(path) as fh:
+        for line in fh:
+            if line.startswith("#"):
+                if "Random Vector" in line:
+                    ids = [int(x) for x in re.findall(r"Operator (\d+)", line)]
+                elif "=" in line:
+                    k, v = line[1:].split("=", 1)
+                    header[k.strip()] = v.strip()
+            elif line.strip():
+                rows.append(line)
+    if ids is None:
+        raise ValueError("no '# Mass Random Vector Operator ...' column header")
+    try:
+        lattice = [int(x) for x in header["Lattice"].split()]
+        beta, conf_nr, nvec = float(header["beta"]), int(header["conf_nr"]), int(header["num_random_vectors"])
+    except (KeyError, ValueError) as e:
+        raise ValueError(f"bad or missing header entry: {e}") from None
+    Ns, Nt = expect["Ns"], expect["Nt"]
+    if lattice != [Ns, Ns, Ns, Nt]:
+        raise ValueError(f"Lattice = {header['Lattice']}, but the parameter file has Ns={Ns} Nt={Nt}")
+    if not np.isclose(beta, expect["beta"], rtol=0, atol=1e-6):
+        raise ValueError(f"beta = {beta}, but the parameter file has beta={expect['beta']}")
+    if conf_nr != expect["config"]:
+        raise ValueError(f"conf_nr = {conf_nr}, but the file name says {expect['config']}")
+    if len(rows) < nvec:
+        raise ValueError(f"only {len(rows)} of {nvec} noise vectors (still running?)")
+
+    ncol = 2 + 2 * len(ids)
+    vals = np.array(" ".join(rows).translate(_SQ_PUNCT).split(), dtype=np.float64)
+    if vals.size != len(rows) * ncol:
+        raise ValueError(f"expected {ncol} numbers per line")
+    vals = vals.reshape(len(rows), ncol)
+    parts = []
+    for k, sq_id in enumerate(ids):
+        if sq_id in SIMULATEQCD_TO_DENSECODE:
+            parts.append(pd.DataFrame({
+                'opid': np.full(len(rows), SIMULATEQCD_TO_DENSECODE[sq_id], dtype=np.int16),
+                'randNo': vals[:, 1].astype(np.int32), 'quark_mass': vals[:, 0],
+                'Re': vals[:, 2 + 2*k], 'Im': vals[:, 3 + 2*k]}))
+    if not parts:
+        raise ValueError(f"none of the operators {ids} is known")
+    return check_finite(pd.concat(parts, ignore_index=True))
+
+
+def read_simulateqcd(paths: list[str], expect: dict) -> pd.DataFrame:
+    """The files of one SIMULATeQCD run (one per mass) → one table like a DenseCode file."""
+    dfs = []
+    for p in paths:
+        try:
+            dfs.append(read_simulateqcd_file(p, expect))
+        except ValueError as e:
+            raise ValueError(f"{os.path.basename(p)}: {e}") from None
+    return pd.concat(dfs, ignore_index=True)
 
 
 def check_complete(df: pd.DataFrame, needed_opids) -> int:
@@ -151,24 +254,42 @@ MAIN_OPIDS = sorted(set(BASE_TO_OPID.values()))
 EXTRA_OPIDS = [BASE_TO_OPID['r1']]
 
 
-def read_config(paths: list[str], extra_pattern: str) -> dict[str, np.ndarray]:
+def runs_of_config(paths: list[str], fmt: str) -> dict[str, list[str]]:
+    """
+    Group the files of one configuration into runs → {run name: files}. A DenseCode run
+    is one file; a SIMULATeQCD run is one file per mass, which share the name after
+    the <mass>_ prefix.
+    """
+    runs = {}
+    for p in paths:
+        name = os.path.basename(p)
+        if fmt == "simulateqcd":
+            name = SQ_MASS_PREFIX.sub("", name)
+        runs.setdefault(name, []).append(p)
+    return runs
+
+
+def read_config(paths: list[str], extra_pattern: str, fmt: str = "densecode",
+                expect: dict = None) -> dict[str, np.ndarray]:
     """
     Read all files of one configuration and return the per-noise-vector arrays R.
-    Files matching extra_pattern are D1-only files (independent noise vectors); only
-    their opid 2 rows are used. Exactly one other file (the main file) must be present;
-    it gives all operators on a shared set of noise vectors.
+    Runs whose files match extra_pattern are D1-only runs (independent noise vectors);
+    only their opid 2 rows are used. Exactly one other run (the main run) must be
+    present; it gives all operators on a shared set of noise vectors. fmt is
+    "densecode" or "simulateqcd"; expect (Ns, Nt, beta, config) is checked against
+    SIMULATeQCD file headers.
     """
     main, extras = [], []
-    for pth in paths:
-        is_extra = fnmatch.fnmatch(os.path.basename(pth), extra_pattern)
+    for name, files in sorted(runs_of_config(paths, fmt).items()):
+        is_extra = fnmatch.fnmatch(os.path.basename(files[0]), extra_pattern)
         try:
-            df = read_txt_to_df(pth)
+            df = read_txt_to_df(files[0]) if fmt == "densecode" else read_simulateqcd(files, expect)
             check_complete(df, EXTRA_OPIDS if is_extra else MAIN_OPIDS)
         except ValueError as e:
-            raise ValueError(f"{os.path.basename(pth)}: {e}") from None
+            raise ValueError(f"{name}: {e}") from None
         (extras if is_extra else main).append(df)
     if len(main) != 1:
-        raise ValueError(f"expected exactly one main file, found {len(main)}")
+        raise ValueError(f"expected exactly one main run, found {len(main)}")
     df_dn = main[0]
 
     R = {}
@@ -473,7 +594,7 @@ class Cache:
 def _config_task(task):
     stream, cfg, paths, s, fp = task
     try:
-        R = read_config(paths, s['extra_pattern'])
+        R = read_config(paths, s['extra_pattern'], s['fmt'], dict(s, config=cfg))
         comps = compute_composites({(stream, cfg): R}, s['Ns'], s['Nt'], s['NfNc'])
         nvec = (len(R['r1_ll_sh']), len(R['r1_ll_ind']))
         return stream, cfg, {name: float(m[(stream, cfg)]) for name, m in comps.items()}, nvec, fp, None
@@ -481,37 +602,43 @@ def _config_task(task):
         return stream, cfg, None, None, fp, f"{type(e).__name__}: {e}"
 
 
-def scan_densecode(stream_dirs: list[str], pattern: str, extra_pattern: str):
-    """Files of every configuration in stream_dirs → list of (stream, config, sorted paths)."""
+def scan_configs(stream_dirs: list[str], pattern: str, extra_pattern: str, stream_from: str = "file"):
+    """
+    Files of every configuration in stream_dirs → list of (stream, config, sorted paths).
+    Each directory is one stream, named from the file names or (stream_from = "dir")
+    after the directory. Files whose names end in anything but .<config> are ignored.
+    """
     found = []
     for d in stream_dirs:
+        label = os.path.basename(os.path.normpath(d)) if stream_from == "dir" else None
         by_cfg = {}
         for pat in (pattern, extra_pattern):
             for p in glob.glob(os.path.join(d, pat)):
                 try:
-                    _, c = parse_stream_config(p)
+                    _, c = parse_stream_config(p, label)
                 except ValueError:
                     continue
                 by_cfg.setdefault(c, set()).add(p)
         if not by_cfg:
             logger.warn(f"no files in {d}")
             continue
-        stream, _ = parse_stream_config(sorted(by_cfg[min(by_cfg)])[0])
+        stream, _ = parse_stream_config(sorted(by_cfg[min(by_cfg)])[0], label)
         found += [(stream, c, sorted(by_cfg[c])) for c in sorted(by_cfg)]
     return found
 
 
-def read_densecode(stream_dirs: list[str], *, pattern: str, extra_pattern: str,
-                   Ns: float, Nt: float, NfNc: float, workers: int = 1, cache=None):
+def read_configs(stream_dirs: list[str], *, pattern: str, extra_pattern: str,
+                 Ns: int, Nt: int, NfNc: float, beta: float = None, workers: int = 1,
+                 fmt: str = "densecode", stream_from: str = "file", cache=None):
     """
     D-composites of every configuration in stream_dirs → list of (stream, config, {D: value}),
-    sorted by stream and config. Configs that fail to read are skipped with a warning.
-    With a Cache, configs whose files are unchanged since the last run are taken from it,
-    and only the others are read.
+    sorted by stream and config. fmt is "densecode" or "simulateqcd". Configs that fail
+    to read are skipped with a warning. With a Cache, configs whose files are unchanged
+    since the last run are taken from it, and only the others are read.
     """
-    settings = dict(extra_pattern=extra_pattern, Ns=Ns, Nt=Nt, NfNc=NfNc)
+    settings = dict(extra_pattern=extra_pattern, Ns=Ns, Nt=Nt, NfNc=NfNc, beta=beta, fmt=fmt)
     rows, tasks = [], []
-    for stream, c, paths in scan_densecode(sorted(set(stream_dirs)), pattern, extra_pattern):
+    for stream, c, paths in scan_configs(sorted(set(stream_dirs)), pattern, extra_pattern, stream_from):
         fp = file_fingerprint(paths)
         D = cache.get((stream, c), fp) if cache is not None else None
         if D is not None:
@@ -537,11 +664,14 @@ def read_densecode(stream_dirs: list[str], *, pattern: str, extra_pattern: str,
         if nvec is not None:
             nvecs[nvec] += 1
     rows = sorted(((s, c, D) for s, c, D, _ in rows), key=lambda r: (stream_sort_key(r[0]), r[1]))
-    logger.info(f"DenseCode: {len(rows)} configs from {len(set(stream_dirs))} stream directories "
+    logger.info(f"{FORMAT_NAMES[fmt]}: {len(rows)} configs from {len(set(stream_dirs))} stream directories "
                 f"({ncached} unchanged since the last run, {len(rows) - ncached} read)")
     for (n_main, n_extra), count in sorted(nvecs.items(), key=lambda kv: -kv[1]):
         logger.info(f"{count} configs read with {n_main} main + {n_extra} extra D1 noise vectors")
     return rows
+
+
+FORMAT_NAMES = {"densecode": "DenseCode", "simulateqcd": "SIMULATeQCD"}
 
 
 def read_formula_txt(path: str) -> OrderedDict:
@@ -664,13 +794,25 @@ def binary_source(opts: dict, par: dict, cache):
     return [(opts["stream"], i) for i in range(len(A["A002"]))], A
 
 
-def densecode_source(opts: dict, par: dict, cache):
-    rows = read_densecode(opts["dirs"], pattern=opts["pattern"], extra_pattern=opts["extra_pattern"],
-                          Ns=par["Ns"], Nt=par["Nt"], NfNc=par["NfNc"], workers=par["workers"],
-                          cache=cache)
-    if not rows:
-        raise ValueError("no configurations could be read")
-    return [(s, c) for s, c, _ in rows], densecode_A(rows, read_formula_txt(A_FORMULAS))
+def noise_vector_source(fmt: str):
+    """Reader for per-noise-vector output (DenseCode or SIMULATeQCD): D-composites → A."""
+    def reader(opts: dict, par: dict, cache):
+        rows = read_configs(opts["dirs"], pattern=opts["pattern"], extra_pattern=opts["extra_pattern"],
+                            Ns=par["Ns"], Nt=par["Nt"], NfNc=par["NfNc"], beta=par["beta"],
+                            workers=par["workers"], fmt=fmt, stream_from=opts["stream"], cache=cache)
+        if not rows:
+            raise ValueError("no configurations could be read")
+        return [(s, c) for s, c, _ in rows], densecode_A(rows, read_formula_txt(A_FORMULAS))
+    return reader
+
+
+NOISE_VECTOR_KEYS = {
+    "dirs":          Key(dir_globs),          # stream directories (globs allowed)
+    "pattern":       Key(string),             # files with D1..D4
+    "extra_pattern": Key(string),             # D1-only files
+    # stream name from the file names (..._<stream>.<config>) or the directory name
+    "stream":        Key(choice("file", "dir"), required=False, default="file"),
+}
 
 
 SOURCE_TYPES = {
@@ -681,11 +823,8 @@ SOURCE_TYPES = {
         # the binary has no stream or configuration numbers: rows get (stream, row index)
         "stream": Key(string, required=False, default="oldbin"),
     }),
-    "densecode": (densecode_source, {
-        "dirs":          Key(dir_globs),          # stream directories (globs allowed)
-        "pattern":       Key(string),             # files with D1..D4
-        "extra_pattern": Key(string),             # D1-only files
-    }),
+    "densecode":   (noise_vector_source("densecode"), NOISE_VECTOR_KEYS),
+    "simulateqcd": (noise_vector_source("simulateqcd"), NOISE_VECTOR_KEYS),
 }
 
 
