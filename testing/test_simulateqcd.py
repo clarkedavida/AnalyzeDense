@@ -143,3 +143,29 @@ def test_stream_names():
     with pytest.raises(ValueError):
         mt.parse_stream_config("0.001320_taylor0_x_s1.1480.collected", "_s1")
     assert sorted(["s10", "s2", "s1"], key=mt.stream_sort_key) == ["s1", "s2", "s10"]
+
+
+def test_streams_split_between_codes(sq_dir, tmp_path, capsys):
+    """_s1 holds SIMULATeQCD output and _s2 DenseCode output; both sections use _s*."""
+    shutil.copytree(os.path.join(H.CODEDIR, "str0"), tmp_path / "_s2")
+    path = tmp_path / "src.txt"
+    path.write_text("""
+[simulateqcd]
+dirs = _s*
+pattern = *_taylor0_*
+extra_pattern = *_taylor1_*
+stream = dir
+
+[densecode]
+dirs = _s*
+pattern = dens1*.*
+extra_pattern = dens2*.*
+stream = dir
+""")
+    keys, _ = mt.read_all_sources(so.read_sources(str(path), SCHEMA), PAR)
+    assert keys[0] == ("_s1", CFG) and len(keys) == 11
+    assert all(s == "_s2" for s, _ in keys[1:])
+    out = capsys.readouterr().out
+    assert "WARNING" not in out
+    assert "1 of 2 directories have no files matching *_taylor0_* or *_taylor1_*: _s2" in out
+    assert "1 of 2 directories have no files matching dens1*.* or dens2*.*: _s1" in out

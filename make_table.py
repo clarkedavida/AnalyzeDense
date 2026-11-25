@@ -607,8 +607,10 @@ def scan_configs(stream_dirs: list[str], pattern: str, extra_pattern: str, strea
     Files of every configuration in stream_dirs → list of (stream, config, sorted paths).
     Each directory is one stream, named from the file names or (stream_from = "dir")
     after the directory. Files whose names end in anything but .<config> are ignored.
+    Directories without matching files are skipped quietly, so one glob such as _s*
+    can cover streams measured with different codes, each in its own section.
     """
-    found = []
+    found, empty = [], []
     for d in stream_dirs:
         label = os.path.basename(os.path.normpath(d)) if stream_from == "dir" else None
         by_cfg = {}
@@ -620,10 +622,13 @@ def scan_configs(stream_dirs: list[str], pattern: str, extra_pattern: str, strea
                     continue
                 by_cfg.setdefault(c, set()).add(p)
         if not by_cfg:
-            logger.warn(f"no files in {d}")
+            empty.append(os.path.basename(os.path.normpath(d)))
             continue
         stream, _ = parse_stream_config(sorted(by_cfg[min(by_cfg)])[0], label)
         found += [(stream, c, sorted(by_cfg[c])) for c in sorted(by_cfg)]
+    if empty:
+        logger.info(f"{len(empty)} of {len(stream_dirs)} directories have no files matching "
+                    f"{pattern} or {extra_pattern}: {' '.join(sorted(empty, key=stream_sort_key))}")
     return found
 
 
@@ -664,7 +669,7 @@ def read_configs(stream_dirs: list[str], *, pattern: str, extra_pattern: str,
         if nvec is not None:
             nvecs[nvec] += 1
     rows = sorted(((s, c, D) for s, c, D, _ in rows), key=lambda r: (stream_sort_key(r[0]), r[1]))
-    logger.info(f"{FORMAT_NAMES[fmt]}: {len(rows)} configs from {len(set(stream_dirs))} stream directories "
+    logger.info(f"{FORMAT_NAMES[fmt]}: {len(rows)} configs from {len({r[0] for r in rows})} streams "
                 f"({ncached} unchanged since the last run, {len(rows) - ncached} read)")
     for (n_main, n_extra), count in sorted(nvecs.items(), key=lambda kv: -kv[1]):
         logger.info(f"{count} configs read with {n_main} main + {n_extra} extra D1 noise vectors")
