@@ -98,7 +98,7 @@ def test_source_section(sq_dir, tmp_path):
                         f"extra_pattern = *_taylor1_*\nstream = {stream}\n")
         keys, A = mt.read_all_sources(so.read_sources(str(path), SCHEMA), PAR)
         assert keys == [(label, CFG)]
-        assert set(A) == set(mt.read_formula_txt(mt.A_FORMULAS))
+        assert set(A) == set(mt.all_A_formulas())
 
 
 @pytest.mark.parametrize("kw, msg", [

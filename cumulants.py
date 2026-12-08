@@ -21,6 +21,7 @@
 #
 
 import os
+import re
 import json
 import argparse
 from functools import lru_cache
@@ -136,6 +137,24 @@ def all_observables(means: dict[str, float], *, NcNf: float, Nt: int, params: di
     return {**{k: determine_scaling_factor(k, NcNf, Nt) * v for k, v in Z.items()}, **X, **C}
 
 
+IDENTIFIER = re.compile(r'[A-Za-z_]\w*')
+
+
+def available_formulas(formulas: dict, names) -> tuple[dict, list]:
+    """
+    The formulas whose every name is in names → (those formulas, names of the others).
+    E.g. a table without the linear-mu A-observables AL... has no sixth-order cumulants.
+    """
+    known = set(names) | {"np", "V4", "NcNf"}
+    keep, skip = {}, []
+    for k, f in formulas.items():
+        if set(IDENTIFIER.findall(f)) <= known:
+            keep[k] = f
+        else:
+            skip.append(k)
+    return keep, skip
+
+
 def compute_cumulants(A: dict[str, np.ndarray], *, Ns: int, Nt: int, NfNc: float, nblocks: int,
                       uds_formulas: dict, bqs_formulas: dict, composite_formulas: dict) -> dict[str, tuple[float, float]]:
     """
@@ -146,6 +165,15 @@ def compute_cumulants(A: dict[str, np.ndarray], *, Ns: int, Nt: int, NfNc: float
     NcNf = NfNc
     params = {"NcNf": float(NcNf), "V4": float(Ns**3 * Nt)}
     names = list(A)
+    uds_formulas, skip_uds = available_formulas(uds_formulas, names)
+    bqs_formulas, skip_bqs = available_formulas(bqs_formulas, uds_formulas)
+    composite_formulas, skip_comp = available_formulas(composite_formulas, bqs_formulas)
+    skipped = skip_uds + skip_bqs + skip_comp
+    if skipped:
+        shown = " ".join(skipped[:6])
+        if len(skipped) > 6:
+            shown += " ..."
+        logger.info(f"the table lacks A-observables for {len(skipped)} observables, which are skipped: {shown}")
     data = np.array([A[n] for n in names])          # (observable, config)
     kw = dict(NcNf=NcNf, Nt=Nt, params=params, uds_formulas=uds_formulas,
               bqs_formulas=bqs_formulas, composite_formulas=composite_formulas)

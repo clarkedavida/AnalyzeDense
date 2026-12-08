@@ -51,7 +51,7 @@ def synthetic_R(seed: int = 12345, n_sh: int = 40, n_ind: int = 24) -> dict:
     R["r1_ss_ind"] = 0.1 + 0.8 * common_ind + 0.5 * rng.normal(size=n_ind)
     R["r1_ll"] = np.concatenate([R["r1_ll_sh"], R["r1_ll_ind"]])
     R["r1_ss"] = np.concatenate([R["r1_ss_sh"], R["r1_ss_ind"]])
-    for base in ["r2", "r3", "r4", "r11", "r12", "r13", "r22", "r111", "r112", "r1111"]:
+    for base in ["r2", "r3", "r4", "r11", "r12", "r13", "r22", "r111", "r112", "r1111", "r11111", "r111111"]:
         for tag in ["ll", "ss"]:
             R[f"{base}_{tag}"] = rng.normal(loc=0.2, scale=1.0, size=n_sh)
     return R
@@ -130,7 +130,7 @@ def A_from_D(D_by_key: dict) -> tuple[list, dict]:
     import make_table as mt
     rows = [(k.rsplit(".", 1)[0], int(k.rsplit(".", 1)[1]), D) for k, D in D_by_key.items()]
     rows.sort(key=lambda r: (mt.stream_sort_key(r[0]), r[1]))
-    return [(s, c) for s, c, _ in rows], mt.densecode_A(rows, mt.read_formula_txt(mt.A_FORMULAS))
+    return [(s, c) for s, c, _ in rows], mt.densecode_A(rows, mt.all_A_formulas())
 
 
 def read_cumulant_table(path: str) -> dict:
