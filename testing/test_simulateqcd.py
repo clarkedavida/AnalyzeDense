@@ -93,7 +93,7 @@ def test_same_composites_as_densecode(sq_dir):
 def test_source_section(sq_dir, tmp_path):
     d, _, _ = sq_dir
     path = tmp_path / "src.txt"
-    for stream, label in (("file", "s1"), ("dir", "_s1")):
+    for stream, label in (("file", "s1"), ("dir", "s1")):
         path.write_text(f"[simulateqcd]\ndirs = _s1\npattern = *_taylor0_*\n"
                         f"extra_pattern = *_taylor1_*\nstream = {stream}\n")
         keys, A = mt.read_all_sources(so.read_sources(str(path), SCHEMA), PAR)
@@ -137,12 +137,25 @@ def test_extra_run_optional(sq_dir):
 def test_stream_names():
     assert mt.parse_stream_config("0.001320_taylor0_l6416f21b7010m00132m0357_s12.1480") == ("s12", 1480)
     assert mt.parse_stream_config("densl6416f21b7054m00129m0348_10.1245") == ("10", 1245)
-    assert mt.parse_stream_config("dens0l6416f21b7010m00132m0357.1100", "_s33") == ("_s33", 1100)
+    assert mt.parse_stream_config("dens0l6416f21b7010m00132m0357.1100", "_s33") == ("s33", 1100)
+    assert mt.parse_stream_config("densl6416f21b7010m00132m0357_33.100",
+                                  letter="s") == ("s33", 100)
+    assert mt.parse_stream_config("x.100", "run_l6416f21b7010m00132m0357_s33") == ("s33", 100)
+    assert mt.parse_stream_config("x_s12.100", letter="t") == ("s12", 100)   # has a letter
     with pytest.raises(ValueError):
         mt.parse_stream_config("dens0l6416f21b7010m00132m0357.1100")
     with pytest.raises(ValueError):
         mt.parse_stream_config("0.001320_taylor0_x_s1.1480.collected", "_s1")
     assert sorted(["s10", "s2", "s1"], key=mt.stream_sort_key) == ["s1", "s2", "s10"]
+
+
+@pytest.mark.parametrize("name, letter, canonical", [
+    ("s33", None, "s33"), ("_s33", None, "s33"), ("run_l6416f21b7010m00132m0357_s33", None, "s33"),
+    ("33", "s", "s33"), ("33", None, "33"), ("000", None, "000"), ("000", "a", "a000"),
+    ("str0", None, "str0"), ("str0", "s", "str0"), ("a", None, "a"),
+])
+def test_canonical_stream(name, letter, canonical):
+    assert mt.canonical_stream(name, letter) == canonical
 
 
 def test_streams_split_between_codes(sq_dir, tmp_path, capsys):
@@ -163,8 +176,8 @@ extra_pattern = dens2*.*
 stream = dir
 """)
     keys, _ = mt.read_all_sources(so.read_sources(str(path), SCHEMA), PAR)
-    assert keys[0] == ("_s1", CFG) and len(keys) == 11
-    assert all(s == "_s2" for s, _ in keys[1:])
+    assert keys[0] == ("s1", CFG) and len(keys) == 11
+    assert all(s == "s2" for s, _ in keys[1:])
     out = capsys.readouterr().out
     assert "WARNING" not in out
     assert "1 of 2 directories have no files matching *_taylor0_* or *_taylor1_*: _s2" in out

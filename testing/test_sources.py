@@ -52,7 +52,8 @@ extra_pattern = dens2*.*
     assert srcs[0].opts == {"path": str(tmp_path / "old.bin"), "factor": 4/3, "stream": "oldbin"}
     assert srcs[1].opts["dirs"] == [str(tmp_path / "sa"), str(tmp_path / "sb")]
     assert srcs[2].opts == {"dirs": [str(tmp_path / "other"), str(tmp_path / "sa")],
-                            "pattern": "dens1*.*", "extra_pattern": "dens2*.*", "stream": "file"}
+                            "pattern": "dens1*.*", "extra_pattern": "dens2*.*", "stream": "file",
+                            "stream_letter": None}
 
 
 @pytest.mark.parametrize("text, msg", [
@@ -68,6 +69,7 @@ extra_pattern = dens2*.*
     ("[binary]\npath = old.bin\nfactor = four\n", "factor"),
     ("[densecode\n", "bad section header"),
     ("[densecode]\njunk\n", "expected"),
+    ("[densecode]\ndirs = d\npattern = a\nextra_pattern = b\nstream_letter = st\n", "single letter"),
 ])
 def test_parse_errors(tmp_path, text, msg):
     (tmp_path / "d").mkdir()
@@ -117,10 +119,11 @@ extra_pattern = dens2*.*
         np.testing.assert_array_equal(A[n], A_ref[n])
 
 
-def test_same_config_in_two_sections_is_an_error(tmp_path, renamed_str1):
+def test_same_config_in_two_sections_keeps_the_first(tmp_path, renamed_str1, capsys):
+    """[b] repeats str1's configs under other file names: they are taken from [a] only."""
     path = write(tmp_path / "src.txt", f"""
 [densecode a]
-dirs = {H.CODEDIR}/str1
+dirs = {H.CODEDIR}/str0 {H.CODEDIR}/str1
 pattern = dens1*.*
 extra_pattern = dens2*.*
 
@@ -129,8 +132,98 @@ dirs = {renamed_str1}
 pattern = mdens1*.*
 extra_pattern = xdens2*.*
 """)
-    with pytest.raises(ValueError, match=r"comes from both \[densecode a\].*\[densecode b\]"):
-        mt.read_all_sources(so.read_sources(path, SCHEMA), PAR)
+    keys, A = mt.read_all_sources(so.read_sources(path, SCHEMA), PAR)
+    out = capsys.readouterr().out
+    assert "configs also come from [densecode a]" in out
+    assert "no configurations that earlier sources do not already have" in out
+
+    one = write(tmp_path / "one.txt", f"""
+[densecode]
+dirs = {H.CODEDIR}/str0 {H.CODEDIR}/str1
+pattern = dens1*.*
+extra_pattern = dens2*.*
+""")
+    keys_ref, A_ref = mt.read_all_sources(so.read_sources(one, SCHEMA), PAR)
+    assert keys == keys_ref
+    for n in A_ref:
+        np.testing.assert_array_equal(A[n], A_ref[n])
+
+
+def test_partial_overlap_keeps_the_first(tmp_path, renamed_str1, capsys):
+    """[a] has str1 only; [b] has str0 (new) and a copy of str1 (already in [a])."""
+    path = write(tmp_path / "src.txt", f"""
+[densecode a]
+dirs = {renamed_str1}
+pattern = mdens1*.*
+extra_pattern = xdens2*.*
+
+[densecode b]
+dirs = {H.CODEDIR}/str0 {H.CODEDIR}/str1
+pattern = dens1*.*
+extra_pattern = dens2*.*
+""")
+    keys, A = mt.read_all_sources(so.read_sources(path, SCHEMA), PAR)
+    out = capsys.readouterr().out
+    n1 = len(os.listdir(renamed_str1)) // 2          # one main and one D1-only file per config
+    assert f"{n1} configs also come from [densecode a]" in out
+    assert [s for s, _ in keys] == ["001"] * n1 + ["000"] * (len(keys) - n1)
+    assert len(set(keys)) == len(keys)
+
+
+def test_same_config_in_two_directories_keeps_the_first(tmp_path, capsys):
+    """One section whose two directories hold the same stream: the first is kept."""
+    src = os.path.join(H.CODEDIR, "str0")
+    if not os.path.isdir(src):
+        pytest.skip("example data directory str0/ not found")
+    shutil.copytree(src, tmp_path / "a")
+    shutil.copytree(src, tmp_path / "b")
+    path = write(tmp_path / "src.txt", "[densecode]\ndirs = a b\npattern = dens1*.*\n"
+                                       "extra_pattern = dens2*.*\n")
+    keys, _ = mt.read_all_sources(so.read_sources(path, SCHEMA), PAR)
+    out = capsys.readouterr().out
+    assert len(keys) == len(set(keys)) == len(os.listdir(src)) // 2
+    assert "configs are in more than one directory; keeping the first" in out
+
+
+def test_one_directory_per_config_with_stream_letter(tmp_path, capsys):
+    """
+    Yu's layout: run_..._s05/run_..._05.<cfg>/ holds one config, and the file names drop
+    the stream's letter (..._05.<cfg>). With stream_letter = s these are stream s05, the
+    same stream as a directory _s05 elsewhere, so the overlap is recognized.
+    """
+    src = os.path.join(H.CODEDIR, "str0")
+    if not os.path.isdir(src):
+        pytest.skip("example data directory str0/ not found")
+    files = sorted(os.listdir(src))
+    for f in files:                                  # e.g. dens1l408..._000.6300
+        cfg = f.rsplit(".", 1)[1]
+        d = tmp_path / "yu" / "run_x_s05" / f"run_x_05.{cfg}"
+        d.mkdir(parents=True, exist_ok=True)
+        shutil.copy(os.path.join(src, f), d / f.replace("_000.", "_05."))
+    shutil.copytree(src, tmp_path / "_s05")          # stream_from = dir: s05 as well
+    path = write(tmp_path / "src.txt", """
+[densecode mine]
+dirs = _s05
+pattern = dens1*.*
+extra_pattern = dens2*.*
+stream = dir
+
+[densecode yu]
+dirs = yu/run_*_s*/run_*.*
+pattern = dens1*
+extra_pattern = dens2*
+stream_letter = s
+""")
+    keys, _ = mt.read_all_sources(so.read_sources(path, SCHEMA), PAR)
+    out = capsys.readouterr().out
+    n = len(files) // 2
+    assert len(keys) == n and all(s == "s05" for s, _ in keys)
+    assert f"{n} configs also come from [densecode mine]" in out
+
+    # alone, Yu's section gives the same keys
+    write(tmp_path / "yu.txt", "\n".join(open(path).read().split("\n")[7:]))
+    keys_yu, _ = mt.read_all_sources(so.read_sources(str(tmp_path / "yu.txt"), SCHEMA), PAR)
+    assert keys_yu == keys
 
 
 def test_binary_and_densecode(tmp_path):

@@ -30,6 +30,7 @@
 # (see paramfile.py).
 #
 
+import io
 import os
 import re
 import json
@@ -49,7 +50,9 @@ from latqcdtools.base.speedify import parallel_function_eval
 from paramfile import read_params, add_param_argument
 from sources import Key, read_sources, string, number, one_path, dir_globs, choice
 
-VERSION = "DOBS_JSONL_v2_unbiased_pools_2026-03-04_softExtra"
+# Part of the cache's meta: changing it discards every cache. The cache is keyed by stream
+# name, so it changes whenever stream names do (2026-12-07: canonical stream names).
+VERSION = "DOBS_JSONL_v2_unbiased_pools_2026-03-04_softExtra_streams_2026-12-07"
 HERE = os.path.dirname(os.path.abspath(__file__))
 A_FORMULAS = os.path.join(HERE, "formulas", "formula.txt")
 
@@ -64,13 +67,35 @@ A_FORMULAS = os.path.join(HERE, "formulas", "formula.txt")
 DENS_NAME = re.compile(r'.*?(?:_(?P<stream_num>s?\d+)|(?P<stream>[A-Za-z]))\.(?P<config>\d+)(?:\.d)?\Z')
 CONFIG_NAME = re.compile(r'.*\.(?P<config>\d+)(?:\.d)?\Z')
 
+# A stream is identified by a letter and a number, e.g. s33, whatever comes before it:
+# the directories _s33 and run_l6416f21b7010m00132m0357_s33 and the SIMULATeQCD file
+# ..._s33.1480 all name stream s33, so the same stream gets the same name from every
+# source, and duplicate configurations are recognized. A name of digits only (DenseCode
+# files ..._33.100 that drop the letter) gets the source's stream_letter, if it has one.
+# Any other name (e.g. 000, or a directory str0) is kept as it is.
+STREAM_ID = re.compile(r'(?:\A|_)(?P<id>[A-Za-z]\d+)\Z')
 
-def parse_stream_config(fname: str, stream: str = None) -> tuple[str, int]:
-    """(stream, config) of a file; with stream given, only the config is parsed."""
+
+def canonical_stream(name: str, letter: str = None) -> str:
+    """Stream name as used in the table: _s33 -> s33; 33 -> s33 with letter s."""
+    m = STREAM_ID.search(name)
+    if m:
+        return m.group('id')
+    if letter and name.isdigit():
+        return letter + name
+    return name
+
+
+def parse_stream_config(fname: str, stream: str = None, letter: str = None) -> tuple[str, int]:
+    """
+    (stream, config) of a file; with stream given (the directory name), only the config
+    is parsed. The stream name is made canonical (see canonical_stream).
+    """
     m = (CONFIG_NAME if stream else DENS_NAME).match(os.path.basename(fname))
     if not m:
         raise ValueError(f"Unrecognized measurement filename: {os.path.basename(fname)}")
-    return stream or m.group('stream_num') or m.group('stream'), int(m.group('config'))
+    name = stream or m.group('stream_num') or m.group('stream')
+    return canonical_stream(name, letter), int(m.group('config'))
 
 
 def stream_sort_key(s: str):
@@ -88,10 +113,21 @@ def check_newline(path: str) -> None:
             raise ValueError("does not end with a newline (truncated write?)")
 
 
+# Measured traces are divided by 3V and are O(1) at most. Anything this large is garbage that
+# isfinite misses: e.g. DenseCode files whose Re column is 1.1552875859220914e+128 on every
+# row, which cancels exactly in D2 = r2 - r11 and D4 and so silently gives D2 = D4 = 0.
+MAX_ABS_VALUE = 1e50
+
+
 def check_finite(df: pd.DataFrame) -> pd.DataFrame:
     for col in ('quark_mass', 'Re', 'Im'):
-        if not np.isfinite(df[col].to_numpy()).all():
+        vals = df[col].to_numpy()
+        if not np.isfinite(vals).all():
             raise ValueError(f"NaN/Inf in {col}")
+        big = np.abs(vals) > MAX_ABS_VALUE
+        if big.any():
+            raise ValueError(f"{big.sum()} values in {col} exceed {MAX_ABS_VALUE:g} in magnitude "
+                             f"(e.g. {vals[big][0]:.17g}): corrupt output?")
     if (df['opid'] <= 0).any():
         raise ValueError("invalid opid")
     return df
@@ -100,15 +136,32 @@ def check_finite(df: pd.DataFrame) -> pd.DataFrame:
 # =============================================================================
 # DenseCode text output: one file holds both masses
 # =============================================================================
+# A checking script once appended its verdict to some DenseCode files, e.g.
+#   ✓ run_l6416f21b7054m00129m0348_1.1230: COMPLETE (18216 rows)
+# after complete data. Such a last line is dropped if exactly that many rows precede it.
+# Any other text (e.g. "✗ ...: INCOMPLETE") still makes the file unreadable.
+COMPLETE_LINE = re.compile(rb'\n' + "✓".encode() + rb' \S+: COMPLETE \((?P<n>\d+) rows\)\n\Z')
+
+
 def read_txt_to_df(path: str) -> pd.DataFrame:
     """DenseCode file → rows (opid, randNo, quark_mass, Re, Im)."""
     check_newline(path)
+    with open(path, "rb") as fh:
+        fh.seek(max(0, os.path.getsize(path) - 200))
+        m = COMPLETE_LINE.search(fh.read())
+    src = path
+    if m:
+        with open(path, "rb") as fh:
+            data = fh.read()
+        src = io.BytesIO(data[:len(data) - len(m.group(0)) + 1])   # keep the data's last newline
     df = pd.read_csv(
-        path, header=None, sep=r'\s+', usecols=[0, 1, 2, 3, 4],
+        src, header=None, sep=r'\s+', usecols=[0, 1, 2, 3, 4],
         names=['opid', 'randNo', 'quark_mass', 'Re', 'Im'],
         dtype={'opid': 'int16', 'randNo': 'int32', 'quark_mass': 'float64', 'Re': 'float64', 'Im': 'float64'},
-        engine='c', memory_map=True, na_filter=False
+        engine='c', memory_map=not m, na_filter=False
     )
+    if m and len(df) != int(m.group('n')):
+        raise ValueError(f"{len(df)} rows before the line '...COMPLETE ({m.group('n').decode()} rows)'")
     return check_finite(df)
 
 
@@ -602,13 +655,15 @@ def _config_task(task):
         return stream, cfg, None, None, fp, f"{type(e).__name__}: {e}"
 
 
-def scan_configs(stream_dirs: list[str], pattern: str, extra_pattern: str, stream_from: str = "file"):
+def scan_configs(stream_dirs: list[str], pattern: str, extra_pattern: str, stream_from: str = "file",
+                 letter: str = None):
     """
     Files of every configuration in stream_dirs → list of (stream, config, sorted paths).
     Each directory is one stream, named from the file names or (stream_from = "dir")
-    after the directory. Files whose names end in anything but .<config> are ignored.
-    Directories without matching files are skipped quietly, so one glob such as _s*
-    can cover streams measured with different codes, each in its own section.
+    after the directory, made canonical with letter (see canonical_stream). Files whose
+    names end in anything but .<config> are ignored. Directories without matching files
+    are skipped quietly, so one glob such as _s* can cover streams measured with
+    different codes, each in its own section.
     """
     found, empty = [], []
     for d in stream_dirs:
@@ -617,14 +672,14 @@ def scan_configs(stream_dirs: list[str], pattern: str, extra_pattern: str, strea
         for pat in (pattern, extra_pattern):
             for p in glob.glob(os.path.join(d, pat)):
                 try:
-                    _, c = parse_stream_config(p, label)
+                    _, c = parse_stream_config(p, label, letter)
                 except ValueError:
                     continue
                 by_cfg.setdefault(c, set()).add(p)
         if not by_cfg:
             empty.append(os.path.basename(os.path.normpath(d)))
             continue
-        stream, _ = parse_stream_config(sorted(by_cfg[min(by_cfg)])[0], label)
+        stream, _ = parse_stream_config(sorted(by_cfg[min(by_cfg)])[0], label, letter)
         found += [(stream, c, sorted(by_cfg[c])) for c in sorted(by_cfg)]
     if empty:
         logger.info(f"{len(empty)} of {len(stream_dirs)} directories have no files matching "
@@ -632,25 +687,55 @@ def scan_configs(stream_dirs: list[str], pattern: str, extra_pattern: str, strea
     return found
 
 
+def some_keys(keys, n: int = 5) -> str:
+    """'s33 100, s33 110, ...' for a log message."""
+    keys = sorted(keys, key=lambda k: (stream_sort_key(k[0]), k[1]))
+    return ", ".join(f"{s} {c}" for s, c in keys[:n]) + (", ..." if len(keys) > n else "")
+
+
 def read_configs(stream_dirs: list[str], *, pattern: str, extra_pattern: str,
                  Ns: int, Nt: int, NfNc: float, beta: float = None, workers: int = 1,
-                 fmt: str = "densecode", stream_from: str = "file", cache=None):
+                 fmt: str = "densecode", stream_from: str = "file", letter: str = None,
+                 cache=None, taken: dict = None, skipped: list = None):
     """
     D-composites of every configuration in stream_dirs → list of (stream, config, {D: value}),
     sorted by stream and config. fmt is "densecode" or "simulateqcd". Configs that fail
     to read are skipped with a warning. With a Cache, configs whose files are unchanged
     since the last run are taken from it, and only the others are read.
+
+    Duplicates are not read: a (stream, config) in taken ({key: where it came from}, the
+    configs of earlier sources) or in more than one of stream_dirs (all but the first
+    directory, in sorted order) is skipped with a warning and, if given, appended to
+    skipped.
     """
     settings = dict(extra_pattern=extra_pattern, Ns=Ns, Nt=Nt, NfNc=NfNc, beta=beta, fmt=fmt)
-    rows, tasks = [], []
-    for stream, c, paths in scan_configs(sorted(set(stream_dirs)), pattern, extra_pattern, stream_from):
+    taken = taken or {}
+    rows, tasks, kept = [], [], set()
+    earlier, again = {}, []      # earlier: {where: [key]}; again: keys in two of stream_dirs
+    for stream, c, paths in scan_configs(sorted(set(stream_dirs)), pattern, extra_pattern,
+                                         stream_from, letter):
+        key = (stream, c)
+        if key in taken:
+            earlier.setdefault(taken[key], []).append(key)
+            continue
+        if key in kept:
+            again.append(key)
+            continue
+        kept.add(key)
         fp = file_fingerprint(paths)
-        D = cache.get((stream, c), fp) if cache is not None else None
+        D = cache.get(key, fp) if cache is not None else None
         if D is not None:
             rows.append((stream, c, D, None))
         else:
             tasks.append((stream, c, paths, settings, fp))
     ncached = len(rows)
+    for where, keys in earlier.items():
+        logger.warn(f"{len(keys)} configs also come from {where}; keeping those: {some_keys(keys)}")
+    if again:
+        logger.warn(f"{len(again)} configs are in more than one directory; keeping the first "
+                    f"directory's: {some_keys(again)}")
+    if skipped is not None:
+        skipped += [k for keys in earlier.values() for k in keys] + again
 
     results = parallel_function_eval(_config_task, tasks, nproc=workers) if tasks else []
     for stream, cfg, D, nvec, fp, err in results:
@@ -661,13 +746,7 @@ def read_configs(stream_dirs: list[str], *, pattern: str, extra_pattern: str,
         if cache is not None:
             cache.put((stream, cfg), fp, D)
 
-    seen, nvecs = set(), Counter()
-    for stream, cfg, _, nvec in rows:
-        if (stream, cfg) in seen:
-            raise ValueError(f"stream {stream} cfg {cfg} found in more than one directory")
-        seen.add((stream, cfg))
-        if nvec is not None:
-            nvecs[nvec] += 1
+    nvecs = Counter(nvec for _, _, _, nvec in rows if nvec is not None)
     rows = sorted(((s, c, D) for s, c, D, _ in rows), key=lambda r: (stream_sort_key(r[0]), r[1]))
     logger.info(f"{FORMAT_NAMES[fmt]}: {len(rows)} configs from {len({r[0] for r in rows})} streams "
                 f"({ncached} unchanged since the last run, {len(rows) - ncached} read)")
@@ -793,22 +872,34 @@ def write_table(path: str, keys: list[tuple[str, int]], A: dict[str, np.ndarray]
 # key (stream, config) per row. To support a new format (e.g. SIMULATeQCD), write
 # such a reader and add an entry to SOURCE_TYPES with the keys its section takes.
 
-def binary_source(opts: dict, par: dict, cache):
-    # Reading the binary takes seconds, so it is not cached.
+def binary_source(opts: dict, par: dict, cache, taken: dict):
+    # Reading the binary takes seconds, so it is not cached. Its keys are row numbers, not
+    # configurations, so a clash with an earlier source is an error (see read_all_sources).
     A = read_binary(opts["path"], opts["factor"])
     return [(opts["stream"], i) for i in range(len(A["A002"]))], A
 
 
 def noise_vector_source(fmt: str):
     """Reader for per-noise-vector output (DenseCode or SIMULATeQCD): D-composites → A."""
-    def reader(opts: dict, par: dict, cache):
+    def reader(opts: dict, par: dict, cache, taken: dict):
+        skipped = []
         rows = read_configs(opts["dirs"], pattern=opts["pattern"], extra_pattern=opts["extra_pattern"],
                             Ns=par["Ns"], Nt=par["Nt"], NfNc=par["NfNc"], beta=par["beta"],
-                            workers=par["workers"], fmt=fmt, stream_from=opts["stream"], cache=cache)
+                            workers=par["workers"], fmt=fmt, stream_from=opts["stream"],
+                            letter=opts["stream_letter"], cache=cache, taken=taken, skipped=skipped)
         if not rows:
+            if skipped:
+                logger.warn("no configurations that earlier sources do not already have")
+                return [], None
             raise ValueError("no configurations could be read")
         return [(s, c) for s, c, _ in rows], densecode_A(rows, read_formula_txt(A_FORMULAS))
     return reader
+
+
+def one_letter(val: str, _base: str) -> str:
+    if len(val) != 1 or not val.isalpha():
+        raise ValueError(f"expected a single letter, got {val!r}")
+    return val
 
 
 NOISE_VECTOR_KEYS = {
@@ -817,6 +908,8 @@ NOISE_VECTOR_KEYS = {
     "extra_pattern": Key(string),             # D1-only files
     # stream name from the file names (..._<stream>.<config>) or the directory name
     "stream":        Key(choice("file", "dir"), required=False, default="file"),
+    # letter put before stream names of digits only (files ..._33.100 of stream s33)
+    "stream_letter": Key(one_letter, required=False, default=None),
 }
 
 
@@ -834,24 +927,27 @@ SOURCE_TYPES = {
 
 
 def read_all_sources(sources, par: dict, cache=None):
-    """Rows of every source, in file order → (keys, {A: array}). Repeated keys are errors."""
-    tables = []
+    """
+    Rows of every source, in file order → (keys, {A: array}). A configuration that a
+    DenseCode or SIMULATeQCD source shares with an earlier source is taken from the
+    earlier one, with a warning. Any other repeated key (e.g. two binaries with the same
+    stream name, whose keys are row numbers) is an error.
+    """
+    tables, taken = [], {}      # taken: {key: where it came from}
     for src in sources:
-        logger.info(f"reading [{src.label}] ({src.where})")
+        where = f"[{src.label}] ({src.where})"
+        logger.info(f"reading {where}")
         reader = SOURCE_TYPES[src.type][0]
         try:
-            keys, A = reader(src.opts, par, cache)
+            keys, A = reader(src.opts, par, cache, taken)
         except ValueError as e:
-            raise ValueError(f"[{src.label}] ({src.where}): {e}") from None
-        tables.append((src, keys, A))
-
-    owner = {}
-    for src, keys, _ in tables:
+            raise ValueError(f"{where}: {e}") from None
         for k in keys:
-            if k in owner:
-                raise ValueError(f"stream {k[0]} config {k[1]} comes from both [{owner[k].label}] "
-                                 f"({owner[k].where}) and [{src.label}] ({src.where})")
-            owner[k] = src
+            if k in taken:
+                raise ValueError(f"stream {k[0]} config {k[1]} comes from both {taken[k]} and {where}")
+        taken.update(dict.fromkeys(keys, where))
+        if keys:
+            tables.append((src, keys, A))
 
     # Keep the A-observables present in every source, in the order of the first source
     names = [n for n in tables[0][2] if all(n in A for _, _, A in tables)]

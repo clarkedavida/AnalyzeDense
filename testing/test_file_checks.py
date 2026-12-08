@@ -51,6 +51,19 @@ def test_truncated_last_line(cfg):
         read(cfg)
 
 
+def test_garbage_real_part(cfg):
+    """Re column overwritten by one huge constant (seen in some b7010 files): cancels in D2, D4."""
+    main, _ = cfg
+    out = []
+    for ln in lines(main):
+        f = ln.split()
+        f[3] = "1.1552875859220914e+128"
+        out.append(" ".join(f) + "\n")
+    main.write_text("".join(out))
+    with pytest.raises(ValueError, match="exceed"):
+        read(cfg)
+
+
 def test_missing_noise_vector(cfg):
     main, _ = cfg
     main.write_text("".join(lines(main)[:-1]))   # drops opid 7812, strange mass, vector 505
@@ -85,3 +98,28 @@ def test_extra_file_optional(cfg):
     main, _ = cfg
     R = mt.read_config([str(main)], H.PIPE["extra_pattern"])
     assert len(R["r1_ll_ind"]) == 0 and len(R["r1_ll"]) == 506
+
+
+def test_appended_complete_line_is_ignored(cfg):
+    """A '✓ ...: COMPLETE (N rows)' line after N complete rows is dropped."""
+    main, _ = cfg
+    ref = read(cfg)
+    n = len(lines(main))
+    with open(main, "a") as fh:
+        fh.write(f"✓ run_x_000.6300: COMPLETE ({n} rows)\n")
+    R = read(cfg)
+    for k in ref:
+        assert (R[k] == ref[k]).all(), k
+
+
+@pytest.mark.parametrize("line", [
+    "✓ run_x_000.6300: COMPLETE ({wrong} rows)\n",       # row count does not match
+    "✗ run_x_000.6300: INCOMPLETE ({n} rows, expected 18216)\n",
+])
+def test_other_appended_lines_still_fail(cfg, line):
+    main, _ = cfg
+    n = len(lines(main))
+    with open(main, "a") as fh:
+        fh.write(line.format(n=n, wrong=n + 1))
+    with pytest.raises(ValueError):
+        read(cfg)

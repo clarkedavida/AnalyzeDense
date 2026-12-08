@@ -7,5 +7,3 @@ __pycache__
 .pytest_cache
 *.bak
 
-# Production runs (see analyze.bash); only the examples are tracked
-production/*

@@ -30,12 +30,23 @@
 #   pattern       = *_taylor0_*
 #   extra_pattern = *_taylor1_*
 #
+#   [densecode yuzhang]                          # one directory per configuration
+#   dirs          = /somewhere/run_*_s*/run_*.*
+#   pattern       = densl*
+#   extra_pattern = dens_d1l*
+#   stream_letter = s                            # files ..._33.100 are stream s33
+#
 # Types: [binary] (old GMP binary file), [densecode] and [simulateqcd] (one directory
-# per stream, one file or set of files per configuration). For the last two, pattern
-# matches the main run (D1..D4) and extra_pattern the D1-only runs, and stream says
-# where the stream name comes from: "file" (default; ..._<stream>.<config>) or "dir"
-# (the directory name). A type may appear any number of times, so locations with
-# different file names are simply different sections. '#' starts a comment.
+# per stream, or per configuration, with one file or set of files per configuration).
+# For the last two, pattern matches the main run (D1..D4) and extra_pattern the D1-only
+# runs, and stream says where the stream name comes from: "file" (default;
+# ..._<stream>.<config>) or "dir" (the directory name). Stream names are made canonical,
+# so the same stream has the same name in every source: of _s33 or run_..._s33 only s33
+# is kept, and stream_letter (optional) is put before names of digits only, for files
+# that drop the letter. A configuration (stream and number) that two DenseCode or
+# SIMULATeQCD sections both have is taken from the first, with a warning. A type may
+# appear any number of times, so locations with different file names are simply
+# different sections. '#' starts a comment.
 # Relative paths are taken relative to the directory of the sources file, and globs
 # are expanded here.
 #
