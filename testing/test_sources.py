@@ -248,9 +248,11 @@ extra_pattern = dens2*.*
     keys, A = mt.read_all_sources(so.read_sources(path, SCHEMA), PAR)
     assert keys[:5] == [("oldbin", 0), ("oldbin", 1), ("oldbin", 2), ("oldbin2", 0), ("oldbin2", 1)]
     assert len(keys) == 5 + 10 and all(s == "000" for s, _ in keys[5:])
-    assert list(A) == list(mt.BINARY_COLUMNS)          # only A-observables common to all
-    col = mt.BINARY_COLUMNS["A002"]
-    np.testing.assert_array_equal(A["A002"][:5], np.r_[4/3 * rows[:, col], rows[:2, col]])
+    # the example DenseCode files have r11111 and r111111, so the linear-mu AL... are kept too
+    assert list(A) == list(mt.BINARY_COLUMNS) + list(mt.BINARY_LINEAR_COLUMNS)
+    for name in ("A002", "AL006"):
+        col = {**mt.BINARY_COLUMNS, **mt.BINARY_LINEAR_COLUMNS}[name]
+        np.testing.assert_array_equal(A[name][:5], np.r_[4/3 * rows[:, col], rows[:2, col]])
 
     # two binaries with the default stream name collide
     write(tmp_path / "src.txt", "[binary]\npath = a.bin\n[binary]\npath = b.bin\n")

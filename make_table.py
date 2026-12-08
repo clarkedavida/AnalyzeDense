@@ -953,6 +953,22 @@ BINARY_COLUMNS = OrderedDict([
     ("A130", 18), ("A103", 19), ("A013", 19), ("A220", 21), ("A202", 22), ("A022", 22),
     ("A112", 24), ("A121", 25), ("A211", 25),
 ])
+# The binary also holds the linear-mu A-observables AL... up to tenth order. Zero-based column
+# of each one the sixth-order cumulants need, for i >= j (AL<jik> is in the same column, d == u).
+# Found by reproducing the old sixth-order results from these files (see testing/test_binary.py);
+# 62 == 65 and 68 == 71 hold the same numbers. Cols 30-49 hold AL<2n,0,0>, u+d combined,
+# AL<0,0,2n>, and a strange counterpart for n = 1..5.
+_BINARY_LINEAR = {
+    "AL200": 30, "AL002": 32, "AL110": 50, "AL101": 51,
+    "AL400": 34, "AL004": 36, "AL310": 53, "AL301": 54, "AL103": 57, "AL220": 59, "AL202": 60,
+    "AL112": 125, "AL211": 126,
+    "AL600": 38, "AL006": 40, "AL510": 62, "AL501": 63, "AL105": 66, "AL420": 68, "AL402": 69,
+    "AL204": 72, "AL330": 74, "AL303": 75, "AL114": 127, "AL411": 128, "AL213": 129,
+    "AL312": 130, "AL321": 131, "AL222": 132,
+}
+BINARY_LINEAR_COLUMNS = OrderedDict(
+    (name, _BINARY_LINEAR[name if name[2] >= name[3] else "AL" + name[3] + name[2] + name[4]])
+    for name in read_formula_txt(A6_FORMULAS))
 _LIMB_BITS = 64
 _MPF_LIMBS = 3   # mpf_set_z keeps prec+1 limbs; the default mpf precision is 2 limbs
 
@@ -976,11 +992,13 @@ def read_binary(path: str, factor: float) -> dict[str, np.ndarray]:
     4-byte int exponent (in limbs) followed by the mpz_out_raw mantissa (4-byte
     big-endian signed size, then the magnitude in big-endian bytes). Each row has
     165 numbers. A row whose first entry is zero is skipped, as in the old code.
-    All values are multiplied by factor.
+    All values are multiplied by factor. Returns the A-observables of BINARY_COLUMNS and the
+    linear-mu ones of BINARY_LINEAR_COLUMNS, so the sixth-order cumulants can be computed.
     """
+    columns = OrderedDict(list(BINARY_COLUMNS.items()) + list(BINARY_LINEAR_COLUMNS.items()))
     with open(path, "rb") as fh:
         buf = fh.read()
-    cols = sorted(set(BINARY_COLUMNS.values()))
+    cols = sorted(set(columns.values()))
     out = {c: [] for c in cols}
     pos, n, nrows = 0, len(buf), 0
     from_bytes = int.from_bytes
@@ -1007,7 +1025,7 @@ def read_binary(path: str, factor: float) -> dict[str, np.ndarray]:
             continue
         for c in cols:
             out[c].append(row[c])
-    A = {label: factor * np.array(out[c], dtype=np.float64) for label, c in BINARY_COLUMNS.items()}
+    A = {label: factor * np.array(out[c], dtype=np.float64) for label, c in columns.items()}
     logger.info(f"binary: {len(next(iter(A.values())))} configs ({nrows} rows) from {path}")
     return A
 
